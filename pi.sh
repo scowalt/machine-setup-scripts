@@ -65,7 +65,7 @@ setup_load_environment() {
         setup_trim "${line%%=*}"; key="${SETUP_TRIMMED}"
         [[ "${key}" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || { setup_environment_failure 'unsupported environment-file key'; return 1; }
         case "${key}" in
-            HEADLESS|HEADLESS_PASSWORDLESS_SUDO|BB_SERVER|BB_DATA_DIR|BB_APP_NPM_PREFIX|WORK_MACHINE|MACHINE_TYPE|BAN_PI_MCP_ADAPTER|BAN_PI_GOAL_AUTORESEARCH|BAN_IMPECCABLE|GH_TOKEN|GH_TOKEN_SCOWALT|OP_SERVICE_ACCOUNT_TOKEN|ZAI_API_KEY|OPENCODE_GO_API_KEY|CLAUDE_CONFIG_DIR|CODEX_HOME|PI_CODING_AGENT_DIR) ;;
+            HEADLESS|HEADLESS_PASSWORDLESS_SUDO|BB_SERVER|BB_DATA_DIR|BB_APP_NPM_PREFIX|WORK_MACHINE|MACHINE_TYPE|AGENT_IDE|BAN_PI_MCP_ADAPTER|BAN_PI_GOAL_AUTORESEARCH|BAN_IMPECCABLE|GH_TOKEN|GH_TOKEN_SCOWALT|OP_SERVICE_ACCOUNT_TOKEN|ZAI_API_KEY|OPENCODE_GO_API_KEY|CLAUDE_CONFIG_DIR|CODEX_HOME|PI_CODING_AGENT_DIR) ;;
             *) continue ;;
         esac
         setup_trim "${line#*=}"; value="${SETUP_TRIMMED}"
@@ -74,6 +74,25 @@ setup_load_environment() {
         [[ "${key}" != BB_SERVER || "${SETUP_ENTRY_PLATFORM:-}" != ubuntu || -z "${BB_SERVER:-}" ]] || continue
         export "${key}=${value}"
     done < "${environment_file}"
+}
+
+setup_has_agent_ide() {
+    local target="$1" raw="${AGENT_IDE:-}" item
+    if [[ -z "${raw}" ]]; then
+        if [[ "${WORK_MACHINE:-}" == "1" ]]; then
+            raw="wonderbase"
+        else
+            raw="bb"
+        fi
+    fi
+    local IFS=','
+    for item in ${raw}; do
+        setup_trim "${item}"
+        if [[ "${SETUP_TRIMMED}" == "${target}" ]]; then
+            return 0
+        fi
+    done
+    return 1
 }
 : 'END_SETUP_ENVIRONMENT_POLICY'
 
@@ -10194,8 +10213,10 @@ run_setup_tasks() {
         print_warning "Skipping dotfiles management - no access to repository."
     fi
 
-    setup_bb_machine pi || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
-    refresh_bb_plugins ready || _setup_had_errors=1
+    if setup_has_agent_ide bb; then
+        setup_bb_machine pi || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
+        refresh_bb_plugins ready || _setup_had_errors=1
+    fi
     if ! prepare_pi_profile_permissions; then
         PI_PROFILE_MUTATIONS_BLOCKED=1
         _setup_had_errors=1
@@ -10217,7 +10238,7 @@ run_setup_tasks() {
         PI_PROFILE_MUTATIONS_BLOCKED=1
         print_warning "Skipping Pi package setup because prose retirement failed."
         _setup_had_errors=1
-    elif ! configure_bb_pi_trust; then
+    elif setup_has_agent_ide bb && ! configure_bb_pi_trust; then
         PI_PROFILE_MUTATIONS_BLOCKED=1
         print_warning "Skipping Pi package setup because BB/Pi trust configuration failed."
         _setup_had_errors=1

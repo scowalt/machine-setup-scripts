@@ -1,4 +1,4 @@
-$wingetPackages = (
+﻿$wingetPackages = (
     "tailscale.tailscale",
     "Readdle.Spark",
     "Google.Chrome",
@@ -105,7 +105,7 @@ function Read-SetupEnvironment {
     if ([IO.File]::GetAttributes($file) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
         throw 'Unsafe environment-file boundary'
     }
-    $keys = @('HEADLESS','HEADLESS_PASSWORDLESS_SUDO','BB_SERVER','BB_DATA_DIR','BB_APP_NPM_PREFIX','WORK_MACHINE','MACHINE_TYPE',
+    $keys = @('HEADLESS','HEADLESS_PASSWORDLESS_SUDO','BB_SERVER','BB_DATA_DIR','BB_APP_NPM_PREFIX','WORK_MACHINE','MACHINE_TYPE','AGENT_IDE',
         'BAN_PI_MCP_ADAPTER','BAN_PI_GOAL_AUTORESEARCH','BAN_IMPECCABLE',
         'GH_TOKEN','GH_TOKEN_SCOWALT','OP_SERVICE_ACCOUNT_TOKEN','ZAI_API_KEY','OPENCODE_GO_API_KEY',
         'CLAUDE_CONFIG_DIR','CODEX_HOME','PI_CODING_AGENT_DIR')
@@ -122,6 +122,18 @@ function Read-SetupEnvironment {
         if ($key -eq 'HEADLESS' -and $env:HEADLESS -eq '1') { continue }
         [Environment]::SetEnvironmentVariable($key, $value, 'Process')
     }
+}
+
+function Test-SetupAgentIde {
+    param([Parameter(Mandatory=$true)][string]$Target)
+    $raw = $env:AGENT_IDE
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        $raw = if ($env:WORK_MACHINE -eq '1') { 'wonderbase' } else { 'bb' }
+    }
+    foreach ($item in $raw.Split(',')) {
+        if ($item.Trim() -eq $Target) { return $true }
+    }
+    return $false
 }
 $null = 'END_SETUP_ENVIRONMENT_POLICY'
 
@@ -9415,7 +9427,7 @@ function Invoke-WindowsSetupTasks {
         Write-Warning "Skipping Pi package setup because prose retirement failed."
         $piSetupFailed = $true
     }
-    elseif (-not (Configure-BbPiTrust)) {
+    elseif ((Test-SetupAgentIde 'bb') -and -not (Configure-BbPiTrust)) {
         $script:PiProfileMutationsBlocked = $true
         Write-Warning 'Skipping Pi package setup because BB/Pi trust configuration failed.'
         $piSetupFailed = $true
