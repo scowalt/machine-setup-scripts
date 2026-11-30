@@ -17,6 +17,8 @@ BASH = ('mac.sh', 'ubuntu.sh', 'wsl.sh', 'pi.sh', 'bazzite.sh')
 PWSH = os.environ.get('PWSH_BIN') or shutil.which('pwsh')
 NODE = subprocess.check_output(['node', '-p', 'process.execPath'], text=True).strip()
 ADAPTER = 'npm:pi-mcp-adapter'
+BRIDGE = 'git:github.com/scowalt/pi-claude-bridge'
+UPSTREAM_BRIDGE = 'npm:pi-claude-bridge'
 LATEST_VERSION = '5.3.0'
 REAL_CALLER_PARTS = 3
 FUNCTIONS = {
@@ -35,7 +37,7 @@ import json, os, pathlib, re, sys
 statefile=pathlib.Path(os.environ['FIXTURE_STATE']); state=json.loads(statefile.read_text())
 args=sys.argv[1:]; action=args[0]; package=args[1] if len(args)>1 else ''
 with statefile.with_suffix('.calls').open('a') as f: f.write(json.dumps(args)+'\n')
-def identity(value): return re.match(r'^npm:(?:@[^/]+/)?[^@]+',value).group()
+def identity(value): return re.match(r'^(?:npm:(?:@[^/]+/)?[^@]+|git:[^@]+)',value).group()
 if state.get('fail') in (action, package):
     print('npm error code EALLOWREMOTE'); sys.exit(1)
 if action=='list':
@@ -578,6 +580,30 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                 self.assertIn('npm:pi-web-access installed/updated', result.stdout)
                 self.assertIn('Failed to remove legacy Pi package npm:pi-ask-user', result.stdout)
 
+    def test_bridge_replaces_upstream_npm_package_idempotently(self):
+        for script in (*BASH, *(['win.ps1'] if PWSH else [])):
+            with self.subTest(script=script):
+                self.state['packages'] = ['npm:pi-web-access', UPSTREAM_BRIDGE]
+                self.statefile.with_suffix('.calls').unlink(missing_ok=True)
+                for _ in range(2):
+                    result = self.run_helper(script, 'bridge')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn('WARNING:', result.stdout)
+                    self.assertEqual(self.state['packages'], ['npm:pi-web-access', BRIDGE])
+                calls = [json.loads(line) for line in self.statefile.with_suffix('.calls').read_text().splitlines()]
+                self.assertEqual(calls.count(['remove', UPSTREAM_BRIDGE]), 1)
+                self.assertLess(calls.index(['install', BRIDGE]), calls.index(['remove', UPSTREAM_BRIDGE]))
+
+    def test_failed_upstream_bridge_removal_is_a_failure(self):
+        for script in (*BASH, *(['win.ps1'] if PWSH else [])):
+            with self.subTest(script=script):
+                self.state['packages'] = [UPSTREAM_BRIDGE]
+                self.state['fail'] = 'remove'
+                result = self.run_helper(script, 'bridge')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('Failed to remove upstream Pi package npm:pi-claude-bridge', result.stdout)
+                self.assertIn(BRIDGE, self.state['packages'])
+
     def test_absent_legacy_packages_and_goal_opt_out_are_successful(self):
         self.env['BAN_PI_GOAL_AUTORESEARCH'] = '1'
         for script in (*BASH, *(['win.ps1'] if PWSH else [])):
@@ -591,11 +617,12 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                          'Set PI_ADAPTER_DOTFILES_SOURCE for the cross-repository render/setup fixture')
     def test_dotfiles_and_setup_keep_adapter_and_bridge_enabled_across_repeated_runs(self):
         dotfiles = Path(os.environ['PI_ADAPTER_DOTFILES_SOURCE'])
-        template = dotfiles / 'private_dot_pi/agent/private_settings.json.tmpl'
+        template = dotfiles / 'private_dot_pi/private_agent/private_settings.json.tmpl'
         config = self.root / 'chezmoi.json'; config.write_text('{}')
         source = self.root / 'empty-source'; source.mkdir()
         shared = source / '.chezmoitemplates'; shared.mkdir()
         shutil.copy2(dotfiles / '.chezmoitemplates/pi-model-policy.json', shared)
+        shutil.copy2(dotfiles / '.chezmoitemplates/pi-settings.json', shared)
         for script in (*BASH, *(['win.ps1'] if PWSH else [])):
             for work in ('0', '1'):
                 for disabled in ('0', '1'):
@@ -608,8 +635,8 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                         target.write_text('{"packages":[]}')
                         result = self.run_helper(script, 'bridge')
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                        self.assertEqual(json.loads(target.read_text())['packages'], ['npm:pi-claude-bridge'])
-                        self.assertIn(['install', 'npm:pi-claude-bridge'], [
+                        self.assertEqual(json.loads(target.read_text())['packages'], [BRIDGE])
+                        self.assertIn(['install', BRIDGE], [
                             json.loads(line) for line in self.statefile.with_suffix('.calls').read_text().splitlines()
                         ])
                         for _ in range(2):
@@ -623,7 +650,8 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                             ], env=self.env, cwd=self.root, capture_output=True, text=True, check=True)
                             settings = json.loads(rendered.stdout)
                             self.assertEqual(ADAPTER in settings['packages'], disabled != '1')
-                            self.assertEqual(settings['packages'].count('npm:pi-claude-bridge'), 1,
+                            self.assertNotIn(UPSTREAM_BRIDGE, settings['packages'])
+                            self.assertEqual(settings['packages'].count(BRIDGE), 1,
                                              'Dotfiles must retain the enabled bridge registration without another install')
                             target.write_text(rendered.stdout)
                             for helper in ('adapter', 'bridge'):

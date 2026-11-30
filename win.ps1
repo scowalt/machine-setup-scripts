@@ -7659,11 +7659,12 @@ function Setup-PiMcpAdapter {
 }
 
 function Setup-PiClaudeBridge {
-    $package = "npm:pi-claude-bridge"
+    $package = "git:github.com/scowalt/pi-claude-bridge"
+    $legacyPackage = "npm:pi-claude-bridge"
 
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
         Write-Warning "npm not found. Cannot install Pi Claude bridge."
-        Write-Debug "Install Node.js/npm, then run: pi install npm:pi-claude-bridge"
+        Write-Debug "Install Node.js/npm, then run: pi install $package"
         return $false
     }
 
@@ -7674,19 +7675,31 @@ function Setup-PiClaudeBridge {
 
     Write-Message "Installing/updating Pi Claude bridge..."
     $output = & pi install $package 2>&1
-    if ($LASTEXITCODE -eq 0) {
-        $listOutput = & pi list 2>&1
-        $listText = ($listOutput | Out-String)
-        if ($LASTEXITCODE -eq 0 -and $listText.Contains($package)) {
-            Write-Success "Pi Claude bridge installed/updated."
-        }
-        else {
-            Write-Warning "Pi Claude bridge install completed, but package validation was inconclusive: $listText"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Failed to install Pi Claude bridge: $output"
+        return $false
+    }
+
+    $listText = (& pi list 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Pi Claude bridge install completed, but package validation was inconclusive: $listText"
+        return $false
+    }
+    if ($listText.Contains($legacyPackage)) {
+        Write-Message "Removing upstream Pi package $legacyPackage..."
+        $output = & pi remove $legacyPackage 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Failed to remove upstream Pi package ${legacyPackage}: $output"
             return $false
         }
+        $listText = (& pi list 2>&1 | Out-String)
+    }
+
+    if ($listText.Contains($package) -and -not $listText.Contains($legacyPackage)) {
+        Write-Success "Pi Claude bridge installed/updated from $package."
     }
     else {
-        Write-Warning "Failed to install Pi Claude bridge: $output"
+        Write-Warning "Pi Claude bridge install completed, but package validation was inconclusive: $listText"
         return $false
     }
     return $true
