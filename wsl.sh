@@ -6918,13 +6918,14 @@ setup_pi_mcp_adapter() {
 }
 
 setup_pi_claude_bridge() {
-    local _package="npm:pi-claude-bridge"
+    local _package="git:github.com/scowalt/pi-claude-bridge"
+    local _legacy_package="npm:pi-claude-bridge"
     local _output=""
     local _list_output=""
 
     if ! command -v npm &> /dev/null; then
         print_warning "npm not found. Cannot install Pi Claude bridge."
-        print_debug "Install Node.js/npm, then run: pi install npm:pi-claude-bridge"
+        print_debug "Install Node.js/npm, then run: pi install ${_package}"
         return 1
     fi
 
@@ -6934,15 +6935,28 @@ setup_pi_claude_bridge() {
     fi
 
     print_message "Installing/updating Pi Claude bridge..."
-    if _output=$(pi install "${_package}" 2>&1); then
-        if _list_output=$(pi list 2>&1) && grep -q "npm:pi-claude-bridge" <<< "${_list_output}"; then
-            print_success "Pi Claude bridge installed/updated."
-        else
-            print_warning "Pi Claude bridge install completed, but package validation was inconclusive: ${_list_output}"
+    if ! _output=$(pi install "${_package}" 2>&1); then
+        print_warning "Failed to install Pi Claude bridge: ${_output}"
+        return 1
+    fi
+
+    if ! _list_output=$(pi list 2>&1); then
+        print_warning "Pi Claude bridge install completed, but package validation was inconclusive: ${_list_output}"
+        return 1
+    fi
+    if grep -Fq -- "${_legacy_package}" <<< "${_list_output}"; then
+        print_message "Removing upstream Pi package ${_legacy_package}..."
+        if ! _output=$(pi remove "${_legacy_package}" 2>&1); then
+            print_warning "Failed to remove upstream Pi package ${_legacy_package}: ${_output}"
             return 1
         fi
+        _list_output=$(pi list 2>&1) || true
+    fi
+
+    if grep -Fq -- "${_package}" <<< "${_list_output}" && ! grep -Fq -- "${_legacy_package}" <<< "${_list_output}"; then
+        print_success "Pi Claude bridge installed/updated from ${_package}."
     else
-        print_warning "Failed to install Pi Claude bridge: ${_output}"
+        print_warning "Pi Claude bridge install completed, but package validation was inconclusive: ${_list_output}"
         return 1
     fi
 }

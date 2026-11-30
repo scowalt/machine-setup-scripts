@@ -96,7 +96,7 @@ class AskClaudeTests(unittest.TestCase):
         (profile / "claude-bridge.json").write_text(json.dumps(config))
         (profile / "claude-bridge.json").chmod(0o600)
         (profile / "settings.json").write_text(
-            '{"packages":["npm:pi-claude-bridge"],"defaultModel":"keep"}'
+            '{"packages":["git:github.com/scowalt/pi-claude-bridge"],"defaultModel":"keep"}'
         )
         (profile / "auth.json").write_text("fixture-auth-keep")
         return config
@@ -132,7 +132,7 @@ class AskClaudeTests(unittest.TestCase):
                     if script.endswith(".ps1")
                     else "disable_pi_askclaude"
                 )
-                self.assertIn("npm:pi-claude-bridge", text)
+                self.assertIn("git:github.com/scowalt/pi-claude-bridge", text)
                 main = extract(
                     script,
                     "Invoke-WindowsSetupTasks"
