@@ -3029,7 +3029,7 @@ claude_code_run_safely() {
         return 124
     fi
 
-    kill "${watchdog}" 2>/dev/null || true
+    claude_code_kill_process_tree TERM "${watchdog}"
     wait "${watchdog}" 2>/dev/null || true
 
     rm -f "${timeout_flag}"
@@ -10136,7 +10136,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
 
     echo -e "\n${BOLD}🍓 Raspberry Pi Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 312 | Last changed: Allowlist pi-claude-bridge and modified package-lock.json in Pi refresh preflight"
+    echo -e "${GRAY}Version 313 | Last changed: Release the setup lock when Claude Code commands finish"
 
     if ! acquire_setup_lock; then
         return 1
