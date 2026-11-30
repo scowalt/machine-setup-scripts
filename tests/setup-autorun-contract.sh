@@ -79,6 +79,7 @@ done
 cat > "${tmp}/caller" <<'MOCK'
 #!/usr/bin/env bash
 print_error() { printf 'ERROR: %s\n' "$1"; }
+setup_has_agent_ide() { [[ ",${AGENT_IDE:-bb}," == *",$1,"* ]]; }
 bb_server_platform_ready() { return "${PLATFORM_STATUS:-0}"; }
 install_setup_autorun() { echo INSTALL; return "${INSTALL_STATUS:-0}"; }
 setup_bb_server() { echo SERVER; }
@@ -96,13 +97,24 @@ export HEADLESS=1
 out=$("${tmp}/caller" 0)
 [[ "${out}" == *INSTALL*SERVER*ERRORS=0* ]] || fail 'BB_SERVER=1 installs the rerun before the server'
 out=$(INSTALL_STATUS=1 "${tmp}/caller" 0)
-[[ "${out}" == *'Could not install the idle-bb setup rerun.'*SERVER*ERRORS=1* ]] || fail 'install failure is aggregated and the server still runs'
+[[ "${out}" == *'Could not install the idle-agent setup rerun.'*SERVER*ERRORS=1* ]] || fail 'install failure is aggregated and the server still runs'
 out=$(PLATFORM_STATUS=1 "${tmp}/caller" 0)
 [[ "${out}" != *INSTALL* && "${out}" == *ERRORS=1* ]] || fail 'unready platform skips the rerun'
 out=$("${tmp}/caller" 1)
 [[ "${out}" != *INSTALL* && "${out}" == *MACHINE* ]] || fail 'BB_SERVER=0 skips the rerun'
 out=$(HEADLESS=0 "${tmp}/caller" 0)
 [[ "${out}" != *INSTALL* && "${out}" == *SERVER*ERRORS=0* ]] || fail 'BB_SERVER=1 without HEADLESS=1 skips the rerun'
+out=$(AGENT_IDE=wonderbase "${tmp}/caller" 0)
+[[ "${out}" == *INSTALL*ERRORS=0* && "${out}" != *SERVER* ]] || fail 'Wonderbase installs the rerun without the bb server'
+out=$(AGENT_IDE=wonderbase INSTALL_STATUS=1 "${tmp}/caller" 1)
+[[ "${out}" == *'Could not install the idle-agent setup rerun.'*ERRORS=1* && "${out}" != *MACHINE* ]] || fail 'Wonderbase install failure is aggregated'
+out=$(AGENT_IDE=wonderbase HEADLESS=0 "${tmp}/caller" 0)
+[[ "${out}" != *INSTALL* ]] || fail 'Wonderbase without HEADLESS=1 skips the rerun'
+out=$(AGENT_IDE=bb,wonderbase "${tmp}/caller" 0)
+installs=$(grep -c INSTALL <<< "${out}")
+[[ "${installs}" == 1 && "${out}" == *SERVER* ]] || fail 'bb and Wonderbase install the rerun once'
+out=$(AGENT_IDE=bb,wonderbase "${tmp}/caller" 1)
+[[ "${out}" == *INSTALL*MACHINE* ]] || fail 'Wonderbase installs the rerun on a bb machine-preparation host'
 unset HEADLESS
 
 cat > "${tmp}/bin/curl" <<'MOCK'
@@ -133,7 +145,8 @@ cat > "${tmp}/autorun" <<'MOCK'
 root="${SETUP_AUTORUN_TEST_ROOT}"
 idle='[{"status":"idle"},{"status":"error"}]'
 CURL_BODY="${CURL_BODY:-${root}/setup-v1.sh}" BB_THREADS="${BB_THREADS:-${idle}}" \
-    XDG_RUNTIME_DIR="${root}/runtime" SETUP_AUTORUN_STATE_DIR="${root}/state" PATH="${root}/bin:${PATH}" "${root}/home/.local/bin/setup-autorun" "$@"
+    SETUP_AUTORUN_WONDERBASE_DB="${WONDERBASE_DB:-${root}/no-wonderbase.sqlite}" \
+    XDG_RUNTIME_DIR="${root}/runtime" SETUP_AUTORUN_STATE_DIR="${root}/state" PATH="${AUTORUN_PATH:-${root}/bin:${PATH}}" "${root}/home/.local/bin/setup-autorun" "$@"
 MOCK
 chmod +x "${tmp}/bin/curl" "${tmp}/bin/bb" "${tmp}/autorun"
 state="${tmp}/state"
@@ -146,6 +159,35 @@ out=$(BB_THREADS="${many}" "${tmp}/autorun")
 [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'a busy thread past the first 200 skips'
 out=$(BB_STATUS=1 "${tmp}/autorun" 2> /dev/null)
 [[ "${out}" == 'skip: could not list bb threads' ]] || fail 'bb failure skips'
+
+mkdir -p "${tmp}/nobb"
+cp "${tmp}/bin/curl" "${tmp}/nobb/curl"
+wonderbase_db() {
+    rm -f -- "${tmp}/wonderbase.sqlite"
+    python3 - "${tmp}/wonderbase.sqlite" "$@" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+db.executemany("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?)", enumerate(sys.argv[2:]))
+db.commit()
+PY
+}
+nobb="${tmp}/nobb:/usr/bin:/bin"
+wonderbase_db running waiting queued completed failed interrupted cancelled
+out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+[[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'active Wonderbase runs skip'
+out=$(WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+[[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'Wonderbase is checked when bb is idle'
+wonderbase_db completed failed
+out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
+[[ "${out}" == 'would run: new version'* ]] || fail 'idle Wonderbase lets the run go ahead without bb'
+out=$(BB_THREADS='[{"status":"active"}]' WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+[[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'busy bb skips when Wonderbase is idle'
+printf 'not a database' > "${tmp}/wonderbase.sqlite"
+out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" 2> /dev/null)
+[[ "${out}" == 'skip: could not read Wonderbase runs' ]] || fail 'unreadable Wonderbase state skips'
+out=$(AUTORUN_PATH="${nobb}" "${tmp}/autorun")
+[[ "${out}" == 'skip: found neither bb nor Wonderbase to check' ]] || fail 'a host with no agent server to check skips'
 out=$(CURL_STATUS=1 "${tmp}/autorun")
 [[ "${out}" == 'skip: could not download'* ]] || fail 'download failure skips'
 out=$(CURL_BODY="${tmp}/html" "${tmp}/autorun")

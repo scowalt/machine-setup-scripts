@@ -1,5 +1,7 @@
 # Rerun setup when bb is idle
 
+[ADR 0029](0029-rerun-setup-when-agent-servers-are-idle.md) extends this check to Wonderbase.
+
 A bb server host runs setup unattended, so `ubuntu.sh` with exact `HEADLESS=1` and `BB_SERVER=1` installs `setup-autorun`. It is a user timer that runs the published `ubuntu.sh` only while no bb thread is `pending`, `starting`, `active` or `stopping`. A setup run can update the bb package and restart the server, and the restart interrupts every running thread, including threads on other hosts that use this server. Waiting for idle avoids that. Scheduling by time of day doesn't, because agents run at all hours.
 
 The design comes from a copy installed by hand on scott-beelink-ubuntu, which ran it from 2026-11-07 before setup managed it.

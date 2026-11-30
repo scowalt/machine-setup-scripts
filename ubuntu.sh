@@ -11240,8 +11240,8 @@ setup_autorun_file() {
     case "$1" in
         setup-autorun) cat <<'SETUP_AUTORUN_RUNNER'
 #!/usr/bin/env bash
-# Runs the machine setup script when bb is idle. Installed by ubuntu.sh for BB_SERVER=1;
-# see docs/adr/0027-rerun-setup-when-bb-is-idle.md in scowalt/machine-setup-scripts.
+# Runs the machine setup script when every agent server on this host is idle. Installed by ubuntu.sh;
+# see docs/adr/0029-rerun-setup-when-agent-servers-are-idle.md in scowalt/machine-setup-scripts.
 set -euo pipefail
 
 SETUP_URL="${SETUP_AUTORUN_URL:-https://scripts.scowalt.com/setup/ubuntu.sh}"
@@ -11249,6 +11249,8 @@ STATE_DIR="${SETUP_AUTORUN_STATE_DIR:-${HOME}/.local/state/setup-autorun}"
 MIN_INTERVAL_SECONDS=3600
 BUSY_STATUSES='["pending","starting","active","stopping"]'
 THREAD_LIMIT=1000000
+WONDERBASE_DB="${SETUP_AUTORUN_WONDERBASE_DB:-${T3CODE_HOME:-${HOME}/.t3}/userdata/statev2.sqlite}"
+WONDERBASE_BUSY_STATUSES='queued,preparing,starting,running,waiting'
 
 dry_run=0
 [[ "${1:-}" == "--dry-run" ]] && dry_run=1
@@ -11273,14 +11275,40 @@ if ! head -n 1 "${script_file}" | grep -q '^#!'; then
 fi
 hash=$(sha256sum "${script_file}" | cut -d' ' -f1)
 
-if ! busy=$(bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" \
-        | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
-            'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'); then
-    echo "skip: could not list bb threads"
-    exit 0
+checked=0
+if command -v bb > /dev/null; then
+    checked=1
+    if ! busy=$(bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" \
+            | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
+                'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'); then
+        echo "skip: could not list bb threads"
+        exit 0
+    fi
+    if [[ "${busy}" != 0 ]]; then
+        echo "skip: ${busy} bb thread(s) running"
+        exit 0
+    fi
 fi
-if [[ "${busy}" != 0 ]]; then
-    echo "skip: ${busy} bb thread(s) running"
+if [[ -e "${WONDERBASE_DB}" ]]; then
+    checked=1
+    if ! busy=$(python3 - "${WONDERBASE_DB}" "${WONDERBASE_BUSY_STATUSES}" <<'WONDERBASE_RUNS'
+import pathlib, sqlite3, sys
+statuses = sys.argv[2].split(",")
+db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+query = "SELECT count(*) FROM orchestration_v2_projection_runs WHERE status IN (%s)" % ",".join("?" * len(statuses))
+print(db.execute(query, statuses).fetchone()[0])
+WONDERBASE_RUNS
+    ); then
+        echo "skip: could not read Wonderbase runs"
+        exit 0
+    fi
+    if [[ "${busy}" != 0 ]]; then
+        echo "skip: ${busy} Wonderbase run(s) active"
+        exit 0
+    fi
+fi
+if (( ! checked )); then
+    echo "skip: found neither bb nor Wonderbase to check"
     exit 0
 fi
 
@@ -11317,7 +11345,7 @@ SETUP_AUTORUN_RUNNER
             ;;
         setup-autorun.service) cat <<'SETUP_AUTORUN_SERVICE'
 [Unit]
-Description=Run the machine setup script when no bb threads are running
+Description=Run the machine setup script when no agent threads are running
 After=network-online.target
 
 [Service]
@@ -11373,11 +11401,11 @@ install_setup_autorun() {
             rm -f -- "${_units}/setup-autorun.timer"
             return 1
         fi
-        print_success 'Setup now reruns itself whenever no bb threads are running.'
+        print_success 'Setup now reruns itself whenever no agent threads are running.'
     elif [[ "${_changed}" -eq 1 ]]; then
-        print_success 'Updated the idle-bb setup rerun.'
+        print_success 'Updated the idle-agent setup rerun.'
     else
-        print_debug 'Idle-bb setup rerun is already installed.'
+        print_debug 'Idle-agent setup rerun is already installed.'
     fi
 }
 
@@ -11543,6 +11571,11 @@ HELPER_EOF
     install_portless_cli
     install_ntn_cli
     : 'BEGIN_BB_SERVER_CALLER'
+    if [[ "${HEADLESS:-}" == "1" ]] && setup_has_agent_ide wonderbase &&
+        ! { setup_has_agent_ide bb && [[ "${_bb_selection_status}" -eq 0 ]]; } && ! install_setup_autorun; then
+        print_error 'Could not install the idle-agent setup rerun.'
+        _setup_had_errors=1
+    fi
     if setup_has_agent_ide bb; then
         if [[ "${_bb_selection_status}" -eq 0 ]]; then
             if ! bb_server_platform_ready; then
@@ -11550,7 +11583,7 @@ HELPER_EOF
                 _setup_had_errors=1
             else
                 if [[ "${HEADLESS:-}" == "1" ]] && ! install_setup_autorun; then
-                    print_error 'Could not install the idle-bb setup rerun.'
+                    print_error 'Could not install the idle-agent setup rerun.'
                     _setup_had_errors=1
                 fi
                 if ! setup_bb_server; then
