@@ -37,6 +37,7 @@ class WiringTests(unittest.TestCase):
         code += "print_warning() { :; }; print_section() { :; }\n"
         code += "\n".join(f"{fn}() {{ record {fn}; }}" for fn in inert)
         code += r'''
+setup_has_agent_ide() { [[ ",${AGENT_IDE}," == *",$1,"* ]]; }
 prepare_pi_profile_permissions() { record permissions; [[ "${SCENARIO}" != permissions-failure ]]; }
 disable_pi_askclaude() { record askclaude; [[ "${SCENARIO}" != askclaude-failure ]]; }
 remove_pi_prose() { record retirement; [[ "${SCENARIO}" != retirement-failure ]]; }
@@ -56,7 +57,7 @@ configure_pi_opencode_go() { record go; [[ "${SCENARIO}" != go-failure ]]; }
             result = subprocess.run(
                 ["bash", str(fixture)], cwd=tmp,
                 env={**(catalog_fixture.env if catalog_fixture else {"PATH": os.environ["PATH"], "HOME": tmp}),
-                     "SCENARIO": scenario},
+                     "SCENARIO": scenario, "AGENT_IDE": "wonderbase" if scenario == "no-bb" else "bb"},
                 text=True, capture_output=True, timeout=20,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -77,6 +78,14 @@ configure_pi_opencode_go() { record go; [[ "${SCENARIO}" != go-failure ]]; }
                 self.assertLess(calls.index("packages"), calls.index("setup_pi_visual_explainer"))
                 self.assertLess(calls.index("setup_pi_visual_explainer"), calls.index("setup_pi_goal_autoresearch"))
                 self.assertLess(calls.index("setup_pi_goal_autoresearch"), calls.index("refresh_pi_packages"))
+
+    def test_bash_without_bb_skips_only_workspace_trust(self):
+        for name in BASH:
+            with self.subTest(script=name):
+                calls = self.run_bash(name, "no-bb")
+                self.assertEqual(calls[-1], "result:0:1")
+                self.assertNotIn("workspace-trust", calls)
+                self.assertEqual(calls, [c for c in self.run_bash(name, "success") if c != "workspace-trust"])
 
     def test_failures_are_aggregated_and_block_package_operations(self):
         for name in BASH:
@@ -128,6 +137,7 @@ configure_pi_opencode_go() { record go; [[ "${SCENARIO}" != go-failure ]]; }
         code += "function Write-Warning { param($Message) }\nfunction Test-EnvLocalFlag { $false }\n"
         code += "\n".join(f"function {fn} {{ $script:calls += '{fn}'; $true }}" for fn in inert)
         code += r'''
+function Test-SetupAgentIde { param($Target) ",$env:AGENT_IDE," -like "*,$Target,*" }
 function Prepare-PiProfilePermissions { $script:calls += 'permissions'; $env:SCENARIO -ne 'permissions-failure' }
 function Disable-PiAskClaude { $script:calls += 'askclaude'; $env:SCENARIO -ne 'askclaude-failure' }
 function Remove-PiProse { $script:calls += 'retirement'; $env:SCENARIO -ne 'retirement-failure' }
@@ -147,7 +157,7 @@ function Set-PiOpenCodeGoProvider { $script:calls += 'go'; $env:SCENARIO -ne 'go
             fixture = Path(tmp) / "wiring.ps1"
             fixture.write_text(code)
             for scenario in ("success", "permissions-failure", "askclaude-failure", "retirement-failure", "trust-failure", "pi-failure", "go-failure",
-                             "package-failure", "typed-catalog", "incompatible-catalog"):
+                             "package-failure", "typed-catalog", "incompatible-catalog", "no-bb"):
                 with self.subTest(scenario=scenario):
                     real_catalog = scenario.endswith('-catalog')
                     fixture.write_text(real_code if real_catalog else code)
@@ -155,14 +165,15 @@ function Set-PiOpenCodeGoProvider { $script:calls += 'go'; $env:SCENARIO -ne 'go
                     result = subprocess.run(
                         [PWSH, "-NoProfile", "-NonInteractive", "-File", str(fixture)], cwd=tmp,
                         env={**(catalog_fixture.env if real_catalog else {"PATH": os.environ["PATH"], "HOME": tmp}),
-                             "SCENARIO": scenario},
+                             "SCENARIO": scenario, "AGENT_IDE": "wonderbase" if scenario == "no-bb" else "bb"},
                         text=True, capture_output=True, timeout=20,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     state = json.loads(result.stdout.splitlines()[-1])
-                    success = scenario in ('success', 'typed-catalog')
+                    success = scenario in ('success', 'typed-catalog', 'no-bb')
                     self.assertEqual(state["failed"], not success)
-                    ready = scenario in ("success", "package-failure", "typed-catalog")
+                    ready = scenario in ("success", "package-failure", "typed-catalog", "no-bb")
+                    self.assertEqual("workspace-trust" in state["calls"], scenario not in ("permissions-failure", "askclaude-failure", "retirement-failure", "no-bb"))
                     self.assertEqual(state["ready"], ready)
                     self.assertEqual('Update-PiPackages' in state['calls'], success)
                     if not success:

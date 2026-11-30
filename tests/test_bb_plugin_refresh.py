@@ -493,15 +493,18 @@ class Callers(unittest.TestCase):
     def test_ubuntu_selection_readiness_and_preparation_failures_keep_boundaries(self):
         source = EXTRACT.definitions((ROOT / 'ubuntu.sh').read_text())
         caller = re.search(r'^run_setup_tasks\(\) \{\n.*?^\}', source, re.M | re.S).group()
-        start = caller.index('    if [[ "${_bb_selection_status}" -eq 0 ]]; then')
+        start = caller.index('    if setup_has_agent_ide bb; then\n')
         end = caller.index('    if ! prepare_pi_profile_permissions; then', start)
         seam = caller[start:end]
-        cases = [(0, 0, 0, 0, 0, 'ready'), (0, 0, 1, 0, 0, 'block-default'),
-                 (0, 1, 0, 0, 0, None), (1, 0, 0, 0, 0, 'ready'),
-                 (1, 0, 0, 1, 0, 'ready'), (1, 0, 0, 0, 1, 'ready'), (2, 0, 0, 0, 1, None)]
-        for selection, platform, server, prep, earlier, refresh in cases:
+        cases = [('bb', 0, 0, 0, 0, 0, 'ready'), ('bb', 0, 0, 1, 0, 0, 'block-default'),
+                 ('bb', 0, 1, 0, 0, 0, None), ('bb', 1, 0, 0, 0, 0, 'ready'),
+                 ('bb', 1, 0, 0, 1, 0, 'ready'), ('bb', 1, 0, 0, 0, 1, 'ready'), ('bb', 2, 0, 0, 0, 1, None),
+                 ('wonderbase', 0, 1, 1, 0, 0, None), ('wonderbase', 1, 0, 0, 1, 0, None),
+                 ('wonderbase', 1, 0, 0, 0, 1, None)]
+        for ide, selection, platform, server, prep, earlier, refresh in cases:
             code = '''
 print_error() { :; }
+setup_has_agent_ide() { [[ ",$AGENT_IDE," == *",$1,"* ]]; }
 bb_server_platform_ready() { return "$PLATFORM_FAIL"; }
 setup_bb_server() { echo normal-startup; return "$SERVER_FAIL"; }
 setup_bb_machine() { echo preparation; return "$PREP_FAIL"; }
@@ -515,16 +518,20 @@ return "$_setup_had_errors"
 run_fixture
 '''
             with tempfile.TemporaryDirectory(prefix='bb-refresh-ubuntu-seam-') as home:
-                env = {'HOME': home, 'PATH': '/usr/bin:/bin', 'SELECTION': str(selection),
+                env = {'HOME': home, 'PATH': '/usr/bin:/bin', 'AGENT_IDE': ide, 'SELECTION': str(selection),
                        'PLATFORM_FAIL': str(platform), 'SERVER_FAIL': str(server), 'PREP_FAIL': str(prep), 'EARLIER': str(earlier)}
                 result = subprocess.run(['/bin/bash', '-c', code], env=env, cwd=home,
                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, int(bool(platform or server or prep or earlier)), result.stderr)
+            failed = earlier or (ide == 'bb' and (platform or server or prep))
+            self.assertEqual(result.returncode, int(bool(failed)), result.stderr)
             self.assertIn('unrelated-and-finalization', result.stdout)
+            if ide != 'bb':
+                self.assertNotIn('normal-startup', result.stdout)
+                self.assertNotIn('preparation', result.stdout)
             self.assertEqual('refresh:' in result.stdout, refresh is not None)
             if refresh is not None:
                 self.assertIn('refresh:' + refresh, result.stdout)
-            if selection == 0 and platform == 0:
+            if ide == 'bb' and selection == 0 and platform == 0:
                 self.assertLess(result.stdout.index('normal-startup'), result.stdout.index('refresh:'))
 
     def test_shared_embedding_windows_boundary_and_real_failure_aggregation(self):
