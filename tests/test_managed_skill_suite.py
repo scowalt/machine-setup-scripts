@@ -608,7 +608,7 @@ fs.lstatSync = (file, ...args) => {
                 self.assertEqual(settings['skills'].count('!' + str(self.default_pi / 'skills/pr') + '/**'), 1)
                 for retired in ('/tdd/', 'pr-lens', 'simple-english', 'show-me'):
                     self.assertNotIn(retired, result.stdout)
-                self.assertIn('npm:pi-claude-bridge', settings['packages'])
+                self.assertIn('git:github.com/scowalt/pi-claude-bridge', settings['packages'])
                 self.put(self.default_pi / 'settings.json', result.stdout)
                 self.assertTrue((self.shared / 'pr/SKILL.md').is_file())
 
