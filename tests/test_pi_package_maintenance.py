@@ -929,6 +929,41 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                         self.assertFalse(calls.exists())
 
+    def test_refresh_allows_only_pi_claude_bridge_npm_output_from_its_origin(self):
+        self.env.pop('PI_OFFLINE')
+        for condition in ('modified-lockfile', 'modified-tracked-file', 'extra-file', 'wrong-origin'):
+            for script in (*BASH, *(['win.ps1'] if PWSH else [])):
+                with self.subTest(script=script, condition=condition):
+                    git_root = self.agent / 'git'
+                    if git_root.exists(): shutil.rmtree(git_root)
+                    checkout = self.seed_git_checkout(BRIDGE, 'scowalt/pi-claude-bridge')
+                    origin = 'https://github.com/example/fixture' if condition == 'wrong-origin' else 'https://github.com/scowalt/pi-claude-bridge'
+                    self.run_git('remote', 'add', 'origin', origin, cwd=checkout)
+                    (checkout / '.gitignore').write_text('node_modules/\n')
+                    (checkout / 'package-lock.json').write_text('{"version":"0.13.0","lockfileVersion":3}\n')
+                    (checkout / 'index.js').write_text('module.exports = {};\n')
+                    self.run_git('add', '.gitignore', 'package-lock.json', 'index.js', cwd=checkout)
+                    self.run_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                                 'commit', '-qm', 'seed tracked lockfile', cwd=checkout)
+                    (checkout / 'package-lock.json').write_text('{"version":"0.13.1","lockfileVersion":3}\n')
+                    modules = checkout / 'node_modules/fixture'
+                    modules.mkdir(parents=True)
+                    (modules / 'package.json').write_text('{}\n')
+                    if condition == 'modified-tracked-file':
+                        (checkout / 'index.js').write_text('module.exports = { changed: true };\n')
+                    if condition == 'extra-file':
+                        (checkout / 'new.txt').write_text('new\n')
+                    calls = self.statefile.with_suffix('.calls')
+                    if calls.exists(): calls.unlink()
+                    result = self.run_helper(script, 'refresh')
+                    if condition == 'modified-lockfile':
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(json.loads(calls.read_text().strip()), ['update', '--extensions', '--no-approve'])
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn('safety preflight failed', result.stdout)
+                        self.assertFalse(calls.exists())
+
     def test_refresh_accepts_only_ignored_python_cache_directories(self):
         self.env.pop('PI_OFFLINE')
         cases = {

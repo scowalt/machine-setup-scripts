@@ -6390,8 +6390,9 @@ try {
             ['nicobailon/visual-explainer', ['plugins/visual-explainer/node_modules/']],
             ['scowalt/pstack-claude', ['plugins/pstack/skills/poteto-mode/scripts/node_modules/']],
             ['scowalt/skills', []],
+            ['scowalt/pi-claude-bridge', []],
         ]).get(parsed.host === 'github.com' ? parsed.repoPath : '');
-        const allowed = npmOutput ? ['node_modules/', 'package-lock.json', ...npmOutput].flatMap(entry => ['?? ' + entry, '!! ' + entry]) : [];
+        const allowed = npmOutput ? [' M package-lock.json', ...['node_modules/', 'package-lock.json', ...npmOutput].flatMap(entry => ['?? ' + entry, '!! ' + entry])] : [];
         const status = inspect(['status', '--porcelain=v1', '-z', npmOutput ? '--untracked-files=normal' : '--untracked-files=all', '--ignored=matching']);
         if (status.error || status.status !== 0 || status.signal || status.stdout.length > 1024 * 1024) throw new Error('unverified checkout');
         const records = status.stdout.split('\0').filter(Boolean);
@@ -9650,7 +9651,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
 
     echo -e "\n${BOLD}🐧 WSL Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 293 | Last changed: Fail setup when the dotfiles update fails${NC}"
+    echo -e "${GRAY}Version 294 | Last changed: Allowlist pi-claude-bridge and modified package-lock.json in Pi refresh preflight${NC}"
 
     if ! acquire_setup_lock; then
         return 1
