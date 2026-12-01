@@ -127,11 +127,11 @@ class ImpeccableDiagnostics(unittest.TestCase):
 
     def test_installer_and_cleanup_failures_are_both_reported_in_order(self):
         for shell in ('bash', 'powershell'):
-            self.env.update(IMPECCABLE_TEST_INSTALLER_EXIT='49', IMPECCABLE_TEST_STDERR=DNS,
+            self.env.update(IMPECCABLE_TEST_INSTALLER_EXIT='49', IMPECCABLE_TEST_STDERR='npm error code E403\n',
                             IMPECCABLE_TEST_DISPOSE_FAILURE='1')
             before = self.snapshot()
             result = self.adapter(shell, success=False, stage_retained=True)
-            first = 'phase=installer reason=dns-resolution-failed exit=49'
+            first = 'phase=installer reason=download-http-failed exit=49'
             second = 'phase=cleanup reason=EACCES exit=1'
             self.assertIn(first, result.stderr)
             self.assertIn(second, result.stderr)
@@ -139,6 +139,20 @@ class ImpeccableDiagnostics(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
             for stage in self.root.glob('setup-impeccable-*'):
                 self.assertFalse(any(file.is_file() for file in stage.rglob('*')), 'raw output was archived')
+
+    def test_cleanup_failure_before_a_transient_retry_reports_both_failures_without_retrying(self):
+        for shell in ('bash', 'powershell'):
+            calls = len((self.root / 'calls').read_text().splitlines()) if (self.root / 'calls').exists() else 0
+            self.env.update(IMPECCABLE_TEST_INSTALLER_EXIT='49', IMPECCABLE_TEST_STDERR=DNS,
+                            IMPECCABLE_TEST_DISPOSE_FAILURE='1')
+            before = self.snapshot()
+            result = self.adapter(shell, success=False, stage_retained=True)
+            self.assertIn('phase=installer reason=dns-resolution-failed exit=49', result.stderr)
+            self.assertIn('phase=cleanup reason=EACCES exit=1', result.stderr)
+            self.assertEqual(result.stderr.count('Impeccable: phase='), 2, result.stderr)
+            self.assertEqual(len((self.root / 'calls').read_text().splitlines()) - calls, 1)
+            self.assertFalse((self.root / 'delays').exists())
+            self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == '__main__':
