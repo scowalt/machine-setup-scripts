@@ -8257,8 +8257,22 @@ function Setup-PiCompanionPackages {
 
     foreach ($package in $packages) {
         Write-Message "Installing/updating Pi package $package..."
-        $output = & pi install $package 2>&1
-        if ($LASTEXITCODE -eq 0) {
+        $previousGitTerminalPrompt = $env:GIT_TERMINAL_PROMPT
+        $env:GIT_TERMINAL_PROMPT = "0"
+        try {
+            $output = & pi install $package 2>&1
+            $installExitCode = $LASTEXITCODE
+        }
+        finally {
+            if ($null -eq $previousGitTerminalPrompt) {
+                Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GIT_TERMINAL_PROMPT = $previousGitTerminalPrompt
+            }
+        }
+        $outputText = ($output | Out-String)
+        if ($installExitCode -eq 0) {
             $listOutput = & pi list 2>&1
             $listExitCode = $LASTEXITCODE
             $listText = ($listOutput | Out-String)
@@ -8270,8 +8284,11 @@ function Setup-PiCompanionPackages {
                 $hadFailure = $true
             }
         }
+        elseif ($package -eq "git:github.com/scowalt/pstack-claude" -and $outputText -match 'Repository not found|Authentication failed|could not read Username|terminal prompts disabled|Permission denied|403') {
+            Write-Warning "Skipping private Pi package ${package}: no GitHub HTTPS access (configure gh auth or GH_TOKEN_SCOWALT with access to scowalt/pstack-claude)."
+        }
         else {
-            Write-Warning "Failed to install Pi package ${package}: $output"
+            Write-Warning "Failed to install Pi package ${package}: $outputText"
             $hadFailure = $true
         }
     }
