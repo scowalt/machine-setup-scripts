@@ -33,6 +33,12 @@ CAPTURED_LAYOUT_PARTS = 2
 GLOBSTAR_PARTS = 3
 CAPTURED_DIRECTORIES = ['.agents', '.claude/skills', '.agents/skills', '.cursor', '.cursor/skills',
                         '.gemini', '.gemini/skills', '.pi/agent/skills', '.cursor/agents']
+INSTALLER_FAILURES = {
+    'download-failed': 'Download failed: Could not verify skill bundle: https://private.invalid/PRIVATE-SENTINEL: '
+                       'error sending request: connection reset by peer\n',
+    'dns-resolution-failed': "Download failed: Could not verify skill bundle: https://private.invalid/PRIVATE-SENTINEL: "
+                             "Dns Failed: resolve dns name 'private.invalid:443': failed to lookup address information: Try again.\n",
+    'download-http-failed': 'npm error code E503\nnpm error PRIVATE-SENTINEL registry unavailable\n'}
 
 
 def directory_metadata(paths):
@@ -306,6 +312,7 @@ exit "${_fixture_status}"
 print_message() { :; }
 print_success() { printf '%s\n' "$1"; }
 print_warning() { printf '%s\n' "$1" >&2; }
+sleep() { printf '%s\n' "$*" >> "${IMPECCABLE_TEST_ROOT}/delays"; }
 ensure_skills_cli_node_runtime() { [[ "${IMPECCABLE_TEST_MODE:-}" != bad-runtime ]]; }
 npm() {
     [[ "$1 $2" == 'config get' ]] || return 91
@@ -370,6 +377,7 @@ if ($env:IMPECCABLE_TEST_ENTRY) {
 function Write-Message($Message) { }
 function Write-Success($Message) { [Console]::WriteLine($Message) }
 function Write-Warning($Message) { [Console]::Error.WriteLine($Message) }
+function Start-Sleep { param([int]$Seconds) Add-Content -LiteralPath (Join-Path $env:IMPECCABLE_TEST_ROOT delays) -Value $Seconds }
 function Enable-SkillsCliNodeRuntime { return $env:IMPECCABLE_TEST_MODE -ne 'bad-runtime' }
 function npm {
     param([string]$Command, [string]$Action, [string]$Key)
@@ -709,6 +717,72 @@ if (-not $result) { exit 1 }
 
     def test_runtime_installer_blocked_profile_and_payload_failures_never_accept_an_old_install_powershell(self):
         self.check_runtime_failures('powershell')
+
+    def installer_calls(self):
+        return len((self.root / 'calls').read_text().splitlines()) if (self.root / 'calls').exists() else 0
+
+    def delays(self):
+        return (self.root / 'delays').read_text().split() if (self.root / 'delays').exists() else []
+
+    def check_transient_installer_failure_is_retried_once(self, shell, mode):
+        self.env['IMPECCABLE_TEST_MODE'] = mode
+        result = self.adapter(shell)
+        self.assertIn('verified', result.stdout)
+        self.assertNotIn('Impeccable: phase=', result.stderr)
+        self.assertEqual(self.installer_calls(), 2)
+        self.assertEqual(len(set((self.root / 'stages').read_text().splitlines())), 2, 'retry reused the failed stage')
+        self.assertEqual(self.delays(), ['5'])
+        for provider in PROVIDERS:
+            self.assertEqual((self.home / provider / 'impeccable/SKILL.md').read_text(), descriptor(provider))
+
+    def test_transient_download_failure_is_retried_once_and_installs_bash(self):
+        self.check_transient_installer_failure_is_retried_once('bash', 'download-failed-once')
+
+    def test_transient_download_failure_is_retried_once_and_installs_powershell(self):
+        self.check_transient_installer_failure_is_retried_once('powershell', 'download-failed-once')
+
+    def test_transient_dns_failure_is_retried_once_and_installs_bash(self):
+        self.check_transient_installer_failure_is_retried_once('bash', 'dns-resolution-failed-once')
+
+    def test_transient_dns_failure_is_retried_once_and_installs_powershell(self):
+        self.check_transient_installer_failure_is_retried_once('powershell', 'dns-resolution-failed-once')
+
+    def check_persistent_download_failure(self, shell):
+        self.adapter(shell)
+        before, calls = self.snapshot(), self.installer_calls()
+        self.env['IMPECCABLE_TEST_MODE'] = 'download-failed'
+        result = self.adapter(shell, success=False)
+        self.assertNotIn('verified', result.stdout)
+        self.assertEqual(result.stderr.count('Impeccable: phase='), 1, result.stderr)
+        self.assertIn('Impeccable: phase=installer reason=download-failed exit=1.', result.stderr)
+        self.assertEqual(self.installer_calls() - calls, 2)
+        self.assertEqual(self.delays(), ['5'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_persistent_download_failure_stops_after_one_retry_bash(self):
+        self.check_persistent_download_failure('bash')
+
+    def test_persistent_download_failure_stops_after_one_retry_powershell(self):
+        self.check_persistent_download_failure('powershell')
+
+    def check_non_transient_installer_failure_is_not_retried(self, shell):
+        self.adapter(shell)
+        for mode, reason in (('failed-command', 'unknown'), ('download-http-failed', 'download-http-failed')):
+            with self.subTest(shell=shell, mode=mode):
+                before, calls = self.snapshot(), self.installer_calls()
+                self.env['IMPECCABLE_TEST_MODE'] = mode
+                result = self.adapter(shell, success=False)
+                self.assertEqual(result.stderr.count('Impeccable: phase='), 1, result.stderr)
+                self.assertIn(f'Impeccable: phase=installer reason={reason} exit=1.', result.stderr)
+                self.assertEqual(self.installer_calls() - calls, 1)
+                self.assertEqual(self.delays(), [])
+                self.assertEqual(self.snapshot(), before)
+
+    def test_non_transient_installer_failure_is_not_retried_bash(self):
+        self.check_non_transient_installer_failure_is_not_retried('bash')
+
+    def test_non_transient_installer_failure_is_not_retried_powershell(self):
+        self.check_non_transient_installer_failure_is_not_retried('powershell')
 
     def test_work_and_native_headless_contexts_preserve_the_full_independent_managed_suite(self):
         names = json.loads((ROOT / 'tests/fixtures/matt-pocock-skills.json').read_text())['skills']
@@ -1404,6 +1478,12 @@ def installer_fixture():
         raise SystemExit(int(os.environ['IMPECCABLE_TEST_INSTALLER_EXIT']))
     if os.environ.get('IMPECCABLE_TEST_MODE') == 'failed-command':
         print('PRIVATE-SENTINEL arbitrary failure output', file=sys.stderr)
+        raise SystemExit(1)
+    failure_mode = os.environ.get('IMPECCABLE_TEST_MODE', '')
+    if failure_mode.removesuffix('-once') in INSTALLER_FAILURES and not (root / 'failed-once').exists():
+        if failure_mode.endswith('-once'):
+            (root / 'failed-once').touch()
+        sys.stderr.write(INSTALLER_FAILURES[failure_mode.removesuffix('-once')])
         raise SystemExit(1)
     descriptors = json.loads(os.environ.get('IMPECCABLE_TEST_DESCRIPTORS', '{}'))
     assert set(descriptors).issubset(PROVIDERS) and all(isinstance(text, str) for text in descriptors.values())
