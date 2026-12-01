@@ -112,51 +112,64 @@ function Invoke-ImpeccableConvergence {
             Write-ImpeccableFailure $operation 'npm-configuration-unverified' $capture.Status
             return $false
         }
-        $operation = 'staging'
-        $stage = Invoke-ImpeccableSkillPolicy -Mode stage
-        if (-not ($stage -is [string]) -or [string]::IsNullOrWhiteSpace($stage)) { $stage = $null; return $false }
-        $isolated = @{
-            HOME = $stage; USERPROFILE = $stage
-            CLAUDE_CONFIG_DIR = (Join-Path $stage '.claude'); CODEX_HOME = (Join-Path $stage '.codex')
-            PI_CODING_AGENT_DIR = (Join-Path $stage '.pi/agent')
-            XDG_STATE_HOME = (Join-Path $stage '.state'); XDG_CONFIG_HOME = (Join-Path $stage '.config')
-            XDG_CACHE_HOME = (Join-Path $stage '.cache'); XDG_DATA_HOME = (Join-Path $stage '.local/share')
-            APPDATA = (Join-Path $stage '.appdata'); LOCALAPPDATA = (Join-Path $stage '.localappdata')
-            IMPECCABLE_HOME = (Join-Path $stage '.impeccable')
-            TMPDIR = (Join-Path $stage '.tmp'); TMP = (Join-Path $stage '.tmp'); TEMP = (Join-Path $stage '.tmp')
-            npm_config_userconfig = [string]$userconfig; npm_config_globalconfig = [string]$globalconfig
-            NODE_OPTIONS = $null; NODE_PATH = $null; IMPECCABLE_BIN = $null; IMPECCABLE_BUNDLE_PATH = $null
-            IMPECCABLE_DOWNLOAD_BASE = $null; IMPECCABLE_SKILL_DIR = $null; IMPECCABLE_SELF = $null; IMPECCABLE_LAUNCHER_PROBE = $null
-        }
-        $operation = 'environment-isolation'
-        if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-            foreach ($key in @('NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG')) {
-                $saved[$key] = [Environment]::GetEnvironmentVariable($key)
-                [Environment]::SetEnvironmentVariable($key, [NullString]::Value)
-            }
-        }
-        foreach ($key in $isolated.Keys) {
-            $saved[$key] = [Environment]::GetEnvironmentVariable($key)
-            [Environment]::SetEnvironmentVariable($key, $(if ($null -eq $isolated[$key]) { [NullString]::Value } else { $isolated[$key] }))
-        }
-        $operation = 'staging'
-        Set-Location -LiteralPath $stage
         Write-Message 'Installing/updating official global Impeccable skills without hooks...'
-        $operation = 'installer'
         $npxArgs = @('--yes', 'impeccable@latest', 'install', '--yes', '--scope=global', '--providers=claude,codex,cursor,gemini,pi', '--no-hooks')
-        $capture = Invoke-ImpeccableCapture { & npx @npxArgs }
-        $status = $capture.Status
-        if ($null -eq $status) { Write-ImpeccableFailure 'installer' 'launch-failed' }
-        elseif ($status -ne 0) {
-            $result = Invoke-ImpeccableSkillPolicy -Mode diagnostic -Stage installer -DiagnosticText $capture.Output -Overflow:$capture.Overflow
-            Write-ImpeccableFailure 'installer' $result.Substring(7) $status
+        foreach ($attempt in 1, 2) {
+            $operation = 'staging'
+            $stage = Invoke-ImpeccableSkillPolicy -Mode stage
+            if (-not ($stage -is [string]) -or [string]::IsNullOrWhiteSpace($stage)) { $stage = $null; return $false }
+            $isolated = @{
+                HOME = $stage; USERPROFILE = $stage
+                CLAUDE_CONFIG_DIR = (Join-Path $stage '.claude'); CODEX_HOME = (Join-Path $stage '.codex')
+                PI_CODING_AGENT_DIR = (Join-Path $stage '.pi/agent')
+                XDG_STATE_HOME = (Join-Path $stage '.state'); XDG_CONFIG_HOME = (Join-Path $stage '.config')
+                XDG_CACHE_HOME = (Join-Path $stage '.cache'); XDG_DATA_HOME = (Join-Path $stage '.local/share')
+                APPDATA = (Join-Path $stage '.appdata'); LOCALAPPDATA = (Join-Path $stage '.localappdata')
+                IMPECCABLE_HOME = (Join-Path $stage '.impeccable')
+                TMPDIR = (Join-Path $stage '.tmp'); TMP = (Join-Path $stage '.tmp'); TEMP = (Join-Path $stage '.tmp')
+                npm_config_userconfig = [string]$userconfig; npm_config_globalconfig = [string]$globalconfig
+                NODE_OPTIONS = $null; NODE_PATH = $null; IMPECCABLE_BIN = $null; IMPECCABLE_BUNDLE_PATH = $null
+                IMPECCABLE_DOWNLOAD_BASE = $null; IMPECCABLE_SKILL_DIR = $null; IMPECCABLE_SELF = $null; IMPECCABLE_LAUNCHER_PROBE = $null
+            }
+            $operation = 'environment-isolation'
+            if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+                foreach ($key in @('NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG')) {
+                    $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+                    [Environment]::SetEnvironmentVariable($key, [NullString]::Value)
+                }
+            }
+            foreach ($key in $isolated.Keys) {
+                $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+                [Environment]::SetEnvironmentVariable($key, $(if ($null -eq $isolated[$key]) { [NullString]::Value } else { $isolated[$key] }))
+            }
+            $operation = 'staging'
+            Set-Location -LiteralPath $stage
+            $operation = 'installer'
+            $capture = Invoke-ImpeccableCapture { & npx @npxArgs }
+            $status = $capture.Status
+            $reason = $null
+            if ($null -eq $status) { $reason = 'launch-failed' }
+            elseif ($status -ne 0) {
+                $reason = (Invoke-ImpeccableSkillPolicy -Mode diagnostic -Stage installer -DiagnosticText $capture.Output -Overflow:$capture.Overflow).Substring(7)
+            }
+            $operation = 'environment-isolation'
+            Set-Location -LiteralPath $location
+            foreach ($key in $saved.Keys) {
+                [Environment]::SetEnvironmentVariable($key, $(if ($null -eq $saved[$key]) { [NullString]::Value } else { $saved[$key] }))
+            }
+            $saved.Clear()
+            if ($attempt -eq 1 -and $reason -cin @('download-failed', 'dns-resolution-failed')) {
+                $disposed = Invoke-ImpeccableSkillPolicy -Mode dispose -Stage $stage
+                $stage = $null
+                if ($disposed) {
+                    Write-Message "Retrying the Impeccable installer once after a transient download error (reason=$reason)..."
+                    Start-Sleep -Seconds 5
+                    continue
+                }
+            }
+            if ($null -ne $reason) { Write-ImpeccableFailure 'installer' $reason $status }
+            break
         }
-        $operation = 'environment-isolation'
-        Set-Location -LiteralPath $location
-        foreach ($key in $saved.Keys) {
-            [Environment]::SetEnvironmentVariable($key, $(if ($null -eq $saved[$key]) { [NullString]::Value } else { $saved[$key] }))
-        }
-        $saved.Clear()
         if ($null -ne $status -and $status -eq 0) {
             $operation = 'promotion'
             if (Invoke-ImpeccableSkillPolicy -Mode promote -Stage $stage) { $success = $true }

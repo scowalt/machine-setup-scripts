@@ -4675,7 +4675,7 @@ IMPECCABLE_SKILL_JS
 }
 
 converge_impeccable_skill() {
-    local _stage='' _npm_userconfig='' _npm_globalconfig='' _failed=0 _status=0 _result='' _reason=unknown
+    local _stage='' _npm_userconfig='' _npm_globalconfig='' _failed=0 _status=0 _result='' _phase='' _reason=unknown _attempt
     local -a _pipe_status=()
     if [[ "${BAN_IMPECCABLE:-}" == 1 ]]; then
         impeccable_skill_policy remove
@@ -4696,25 +4696,26 @@ converge_impeccable_skill() {
     fi
     _stage=$(impeccable_skill_policy stage) || return 1
     print_message 'Installing/updating official global Impeccable skills without hooks...'
-    if (
-        _status=0
-        umask 077 2>/dev/null || _status=$?
-        if [[ "${_status}" != 0 ]]; then
-            impeccable_skill_failure environment-isolation environment-isolation-failed "${_status}"
-            exit 1
-        fi
-        cd "${_stage}" 2>/dev/null || _status=$?
-        if [[ "${_status}" != 0 ]]; then
-            impeccable_skill_failure staging stage-directory-unavailable "${_status}"
-            exit 1
-        fi
-        unset NODE_OPTIONS NODE_PATH IMPECCABLE_BIN IMPECCABLE_BUNDLE_PATH IMPECCABLE_DOWNLOAD_BASE \
-            IMPECCABLE_SKILL_DIR IMPECCABLE_SELF IMPECCABLE_LAUNCHER_PROBE 2>/dev/null || _status=$?
-        if [[ "${_status}" != 0 ]]; then
-            impeccable_skill_failure environment-isolation environment-isolation-failed "${_status}"
-            exit 1
-        fi
+    for _attempt in 1 2; do
         _result=$(
+            _status=0
+            umask 077 2>/dev/null || _status=$?
+            if [[ "${_status}" != 0 ]]; then
+                printf 'environment-isolation\nreason:environment-isolation-failed\n%s\n' "${_status}"
+                exit 0
+            fi
+            cd "${_stage}" 2>/dev/null || _status=$?
+            if [[ "${_status}" != 0 ]]; then
+                printf 'staging\nreason:stage-directory-unavailable\n%s\n' "${_status}"
+                exit 0
+            fi
+            unset NODE_OPTIONS NODE_PATH IMPECCABLE_BIN IMPECCABLE_BUNDLE_PATH IMPECCABLE_DOWNLOAD_BASE \
+                IMPECCABLE_SKILL_DIR IMPECCABLE_SELF IMPECCABLE_LAUNCHER_PROBE 2>/dev/null || _status=$?
+            if [[ "${_status}" != 0 ]]; then
+                printf 'environment-isolation\nreason:environment-isolation-failed\n%s\n' "${_status}"
+                exit 0
+            fi
+            printf 'installer\n'
             # shellcheck disable=SC2312
             if HOME="${_stage}" USERPROFILE="${_stage}" \
                 CLAUDE_CONFIG_DIR="${_stage}/.claude" CODEX_HOME="${_stage}/.codex" PI_CODING_AGENT_DIR="${_stage}/.pi/agent" \
@@ -4732,16 +4733,24 @@ converge_impeccable_skill() {
                 _pipe_status=("${PIPESTATUS[@]}")
             fi
             printf '%s\n' "${_pipe_status[0]}"
-        )
-        _status="${_result##*$'\n'}"
-        _reason="${_result%$'\n'*}"
-        if [[ "${_status}" != 0 ]]; then
-            impeccable_skill_failure installer "${_reason#reason:}" "${_status}"
-            exit 1
+        ) || :
+        _phase='' _reason='' _status=''
+        { read -r _phase; read -r _reason; read -r _status; } <<< "${_result}" || :
+        _reason="${_reason#reason:}"
+        [[ "${_attempt}" == 1 && "${_phase}" == installer && "${_status}" != 0 ]] || break
+        [[ "${_reason}" == download-failed || "${_reason}" == dns-resolution-failed ]] || break
+        if ! impeccable_skill_policy dispose "${_stage}"; then
+            impeccable_skill_failure installer "${_reason}" "${_status}"
+            return 1
         fi
-    ); then
+        print_message "Retrying the Impeccable installer once after a transient download error (reason=${_reason})..."
+        sleep 5
+        _stage=$(impeccable_skill_policy stage) || return 1
+    done
+    if [[ "${_status}" == 0 ]]; then
         impeccable_skill_policy promote "${_stage}" || _failed=1
     else
+        impeccable_skill_failure "${_phase:-installer}" "${_reason}" "${_status}"
         _failed=1
     fi
     impeccable_skill_policy dispose "${_stage}" || _failed=1
@@ -10279,7 +10288,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 343 | Last changed: Release the setup lock when Claude Code commands finish${NC}"
+    echo -e "${GRAY}Version 344 | Last changed: Retry the Impeccable installer once after a transient download error${NC}"
 
     if ! acquire_setup_lock; then
         return 1
