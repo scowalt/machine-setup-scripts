@@ -46,6 +46,14 @@ case "${1:-}" in
         ;;
     install)
         package=${2:?missing package source}
+        if [[ "${PI_MOCK_FAIL_PRIVATE_PSTACK:-0}" == "1" && "${package}" == "git:github.com/scowalt/pstack-claude" ]]; then
+            printf 'remote: Repository not found.\nfatal: repository '\''https://github.com/scowalt/pstack-claude/'\'' not found\n' >&2
+            exit 1
+        fi
+        if [[ "${PI_MOCK_FAIL_PUBLIC_PACKAGE:-0}" == "1" && "${package}" == "git:github.com/scowalt/skills" ]]; then
+            printf 'fatal: unable to access '\''https://github.com/scowalt/skills/'\''\n' >&2
+            exit 1
+        fi
         if ! grep -Fxq -- "${package}" "${PI_MOCK_PACKAGE_STATE}"; then
             printf '%s\n' "${package}" >> "${PI_MOCK_PACKAGE_STATE}"
         fi
@@ -106,6 +114,49 @@ MOCK_PI
         remove_line=$(grep -nFx -- "remove ${legacy}" "${command_log}" | cut -d: -f1)
         [[ "${remove_line}" -lt "${install_line}" ]] || fail "${file}: installed packages before removing ${legacy}"
     done
+
+    : > "${package_state}"
+    : > "${command_log}"
+    warning_log="${test_root}/warnings"
+    : > "${warning_log}"
+    SETUP_SCRIPT="${repo_root}/${file}" \
+        HOME="${test_root}/home" \
+        PATH="${mock_bin}:${PATH}" \
+        PI_MOCK_PACKAGE_STATE="${package_state}" \
+        PI_MOCK_COMMAND_LOG="${command_log}" \
+        PI_MOCK_FAIL_PRIVATE_PSTACK=1 \
+        WARNING_LOG="${warning_log}" \
+        bash -c '
+            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            print_message() { :; }
+            print_success() { :; }
+            print_warning() { printf "%s\n" "$*" >> "${WARNING_LOG}"; }
+            setup_pi_companion_packages > /dev/null
+        ' || fail "${file}: private pstack-claude auth failure should not fail setup_pi_companion_packages"
+
+    grep -Fq 'Skipping private Pi package git:github.com/scowalt/pstack-claude' "${warning_log}" || \
+        fail "${file}: missing skip warning when private pstack-claude is inaccessible"
+
+    for package in 'npm:pi-web-access' 'git:github.com/scowalt/skills' 'git:github.com/janestreet/agent_skills'; do
+        grep -Fxq -- "${package}" "${package_state}" || \
+            fail "${file}: expected ${package} to install even when private pstack-claude is skipped"
+    done
+
+    if SETUP_SCRIPT="${repo_root}/${file}" \
+        HOME="${test_root}/home" \
+        PATH="${mock_bin}:${PATH}" \
+        PI_MOCK_PACKAGE_STATE="${package_state}" \
+        PI_MOCK_COMMAND_LOG="${command_log}" \
+        PI_MOCK_FAIL_PUBLIC_PACKAGE=1 \
+        bash -c '
+            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            print_message() { :; }
+            print_success() { :; }
+            print_warning() { :; }
+            setup_pi_companion_packages > /dev/null
+        '; then
+        fail "${file}: public companion package failure should fail setup_pi_companion_packages"
+    fi
 
     rm -rf "${test_root}"
 done

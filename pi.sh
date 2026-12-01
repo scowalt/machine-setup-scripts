@@ -8347,13 +8347,15 @@ setup_pi_companion_packages() {
 
     for _package in "${_packages[@]}"; do
         print_message "Installing/updating Pi package ${_package}..."
-        if _output=$(pi install "${_package}" 2>&1); then
+        if _output=$(GIT_TERMINAL_PROMPT=0 pi install "${_package}" 2>&1); then
             if _list_output=$(pi list 2>&1) && grep -Fq -- "${_package}" <<< "${_list_output}"; then
                 print_success "Pi package ${_package} installed/updated."
             else
                 print_warning "Pi package ${_package} install completed, but validation was inconclusive: ${_list_output}"
                 _had_failure=1
             fi
+        elif [[ "${_package}" == "git:github.com/scowalt/pstack-claude" ]] && grep -Eiq 'Repository not found|Authentication failed|could not read Username|terminal prompts disabled|Permission denied|403' <<< "${_output}"; then
+            print_warning "Skipping private Pi package ${_package}: no GitHub HTTPS access (configure gh auth or GH_TOKEN_SCOWALT with access to scowalt/pstack-claude)."
         else
             print_warning "Failed to install Pi package ${_package}: ${_output}"
             _had_failure=1
