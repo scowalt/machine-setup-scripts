@@ -1308,6 +1308,25 @@ install_bun() {
     fi
 }
 
+enable_corepack_pnpm() {
+    if (cd "${HOME}" && pnpm --version) &> /dev/null; then
+        print_debug "pnpm is already on PATH."
+        return
+    fi
+    if ! command -v corepack &> /dev/null; then
+        print_warning "corepack not found, so pnpm stays off PATH."
+        return 1
+    fi
+
+    print_message "Enabling pnpm through corepack..."
+    if corepack enable pnpm && (cd "${HOME}" && pnpm --version) &> /dev/null; then
+        print_success "pnpm is on PATH through corepack."
+    else
+        print_error "Failed to enable pnpm through corepack."
+        return 1
+    fi
+}
+
 install_sfw() {
     if [[ "${WORK_MACHINE:-}" != "1" ]]; then
         print_debug "Skipping Socket Firewall (not a work machine)."
@@ -11620,6 +11639,7 @@ HELPER_EOF
     print_section "Additional Development Tools"
     install_opencode_cli || _setup_had_errors=1
     install_bun
+    enable_corepack_pnpm
     install_sfw
     install_claude_code
     retire_gemini_cli || _setup_had_errors=1
