@@ -752,4 +752,100 @@ winner_files=("${lock_root}"/winner.*)
 
 trap - EXIT
 cleanup_lock_test
+
+wait_ref_body=$(sed -n '/^wait_for_network_resolution()/,/^}/p' ubuntu.sh)
+[[ -n "${wait_ref_body}" ]] || fail 'ubuntu.sh: missing wait_for_network_resolution helper'
+
+for file in "${linux_apt_scripts[@]}"; do
+    wait_body=$(sed -n '/^wait_for_network_resolution()/,/^}/p' "${file}")
+    [[ "${wait_body}" == "${wait_ref_body}" ]] || fail "${file}: wait_for_network_resolution differs from ubuntu.sh"
+
+    upgrade_fn='update_dependencies'
+    if [[ "${file}" == 'wsl.sh' ]]; then
+        upgrade_fn='update_packages'
+    fi
+
+    net_test_root=$(mktemp -d)
+    immediate_output=$(SETUP_SCRIPT="${repo_root}/${file}" SOURCE_WITHOUT_MAIN="${source_without_main}" \
+        UPGRADE_FN="${upgrade_fn}" NET_ROOT="${net_test_root}" bash -c '
+            source <(sed "${SOURCE_WITHOUT_MAIN}" "${SETUP_SCRIPT}")
+            can_sudo() { return 0; }
+            dpkg() { return 1; }
+            apt-mark() { return 0; }
+            brew() { return 0; }
+            opencode_guarded_brew_upgrade() { return 0; }
+            opencode_apt_upgrade_safe() { return 0; }
+            sudo() { return 0; }
+            sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
+            getent() {
+                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
+                return 0
+            }
+            "${UPGRADE_FN}"
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when DNS was already working"
+    [[ -f "${net_test_root}/getent.log" ]] || fail "${file}: ${upgrade_fn} did not probe DNS after apt upgrade"
+    [[ ! -e "${net_test_root}/sleep.log" ]] || fail "${file}: ${upgrade_fn} slept even though DNS worked immediately"
+    if grep -q 'Waiting for network name resolution' <<< "${immediate_output}"; then
+        fail "${file}: ${upgrade_fn} logged a wait message when DNS worked immediately"
+    fi
+    rm -rf "${net_test_root}"
+
+    net_test_root=$(mktemp -d)
+    recover_output=$(SETUP_SCRIPT="${repo_root}/${file}" SOURCE_WITHOUT_MAIN="${source_without_main}" \
+        UPGRADE_FN="${upgrade_fn}" NET_ROOT="${net_test_root}" bash -c '
+            source <(sed "${SOURCE_WITHOUT_MAIN}" "${SETUP_SCRIPT}")
+            can_sudo() { return 0; }
+            dpkg() { return 1; }
+            apt-mark() { return 0; }
+            brew() { return 0; }
+            opencode_guarded_brew_upgrade() { return 0; }
+            opencode_apt_upgrade_safe() { return 0; }
+            sudo() { return 0; }
+            sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
+            getent() {
+                local count=0
+                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
+                count=$(wc -l < "${NET_ROOT}/getent.log")
+                if [[ "${count}" -lt 4 ]]; then
+                    return 2
+                fi
+                printf "140.82.114.4 STREAM github.com\n"
+                return 0
+            }
+            "${UPGRADE_FN}"
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when DNS recovered after transient outage"
+    recover_probes=$(wc -l < "${net_test_root}/getent.log")
+    recover_sleeps=$(wc -l < "${net_test_root}/sleep.log")
+    [[ "${recover_probes}" -eq 4 ]] || fail "${file}: expected 4 DNS probes during recovery, got ${recover_probes}"
+    [[ "${recover_sleeps}" -eq 3 ]] || fail "${file}: expected 3 sleeps during recovery, got ${recover_sleeps}"
+    grep -q 'Network name resolution restored' <<< "${recover_output}" \
+        || fail "${file}: ${upgrade_fn} did not report restored DNS after waiting"
+    rm -rf "${net_test_root}"
+
+    net_test_root=$(mktemp -d)
+    timeout_output=$(SETUP_SCRIPT="${repo_root}/${file}" SOURCE_WITHOUT_MAIN="${source_without_main}" \
+        UPGRADE_FN="${upgrade_fn}" NET_ROOT="${net_test_root}" bash -c '
+            source <(sed "${SOURCE_WITHOUT_MAIN}" "${SETUP_SCRIPT}")
+            can_sudo() { return 0; }
+            dpkg() { return 1; }
+            apt-mark() { return 0; }
+            brew() { return 0; }
+            opencode_guarded_brew_upgrade() { return 0; }
+            opencode_apt_upgrade_safe() { return 0; }
+            sudo() { return 0; }
+            sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
+            getent() {
+                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
+                return 2
+            }
+            "${UPGRADE_FN}"
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed setup on DNS wait timeout instead of warning and continuing"
+    timeout_sleeps=$(wc -l < "${net_test_root}/sleep.log")
+    [[ "${timeout_sleeps}" -ge 1 && "${timeout_sleeps}" -le 60 ]] \
+        || fail "${file}: unexpected sleep count ${timeout_sleeps} during bounded DNS timeout"
+    grep -q 'did not recover within 60s; continuing' <<< "${timeout_output}" \
+        || fail "${file}: ${upgrade_fn} did not warn on DNS wait timeout"
+    rm -rf "${net_test_root}"
+done
+
 printf '✓ Setup reliability contract checks passed\n'
