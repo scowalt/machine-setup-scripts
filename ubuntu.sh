@@ -659,9 +659,9 @@ apt_kept_back_packages() {
 }
 
 wait_for_network_resolution() {
-    local _host="${1:-github.com}"
-    local _timeout="${2:-60}"
-    local _interval="${3:-2}"
+    local _host="github.com"
+    local _timeout=60
+    local _interval=2
     local _elapsed=0
 
     command -v getent > /dev/null 2>&1 || return 0
@@ -11480,7 +11480,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 381 | Last changed: Wait for DNS after apt upgrade and reuse verified GitHub CLI keyring"
+    echo -e "${GRAY}Version 381 | Last changed: Wait for DNS after apt upgrade and reuse matching GitHub CLI keyring"
 
     if ! acquire_setup_lock; then
         return 1
