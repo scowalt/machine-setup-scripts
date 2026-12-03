@@ -658,6 +658,31 @@ apt_kept_back_packages() {
     '
 }
 
+wait_for_network_resolution() {
+    local _host="github.com"
+    local _timeout=60
+    local _interval=2
+    local _elapsed=0
+
+    command -v getent > /dev/null 2>&1 || return 0
+    if getent ahosts "${_host}" > /dev/null 2>&1; then
+        return 0
+    fi
+
+    print_message "Waiting for network name resolution after package upgrade..."
+    while [[ "${_elapsed}" -lt "${_timeout}" ]]; do
+        sleep "${_interval}"
+        _elapsed=$((_elapsed + _interval))
+        if getent ahosts "${_host}" > /dev/null 2>&1; then
+            print_success "Network name resolution restored after ${_elapsed}s."
+            return 0
+        fi
+    done
+
+    print_warning "Network name resolution for ${_host} did not recover within ${_timeout}s; continuing."
+    return 0
+}
+
 update_dependencies() {
     local _upgrade_output=""
     local _upgrade_status=0
@@ -702,6 +727,7 @@ update_dependencies() {
         print_warning "Package upgrade completed, but autoremove failed."
         return 1
     fi
+    wait_for_network_resolution
 
     _kept_back=$(apt_kept_back_packages <<< "${_upgrade_output}")
     if [[ -n "${_kept_back}" ]]; then
@@ -769,20 +795,25 @@ install_github_cli() {
             return 1
         fi
     else
-        _download=$(mktemp) || return 1
-        if ! curl -fsSL --retry 3 --tlsv1.2 --proto "=https" -o "${_download}" \
-            https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-            || ! sha256sum --check --status <<< "${_keyring_sha256}  ${_download}"; then
+        if [[ -f "${_keyring}" && ! -L "${_keyring}" ]] \
+            && sha256sum --check --status <<< "${_keyring_sha256}  ${_keyring}" 2> /dev/null; then
+            print_debug "GitHub CLI signing keyring already matches expected checksum."
+        else
+            _download=$(mktemp) || return 1
+            if ! curl -fsSL --retry 3 --tlsv1.2 --proto "=https" -o "${_download}" \
+                https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+                || ! sha256sum --check --status <<< "${_keyring_sha256}  ${_download}"; then
+                rm -f "${_download}"
+                print_error "Could not download the GitHub CLI signing keyring with the expected checksum."
+                return 1
+            fi
+            if ! sudo install -D -m 0644 "${_download}" "${_keyring}"; then
+                rm -f "${_download}"
+                print_error "Could not install the GitHub CLI signing keyring."
+                return 1
+            fi
             rm -f "${_download}"
-            print_error "Could not download the GitHub CLI signing keyring with the expected checksum."
-            return 1
         fi
-        if ! sudo install -D -m 0644 "${_download}" "${_keyring}"; then
-            rm -f "${_download}"
-            print_error "Could not install the GitHub CLI signing keyring."
-            return 1
-        fi
-        rm -f "${_download}"
 
         _arch=$(dpkg --print-architecture) || return 1
         if ! printf 'deb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n' "${_arch}" "${_keyring}" \
@@ -11449,7 +11480,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 380 | Last changed: Retry the Impeccable installer once after a transient download error"
+    echo -e "${GRAY}Version 381 | Last changed: Wait for DNS after apt upgrade and reuse matching GitHub CLI keyring"
 
     if ! acquire_setup_lock; then
         return 1
