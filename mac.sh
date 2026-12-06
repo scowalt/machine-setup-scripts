@@ -9258,6 +9258,48 @@ install_fluidvoice() {
     print_success "FluidVoice installed."
 }
 
+install_vicinae() {
+    if [[ "${HEADLESS:-}" == "1" ]]; then
+        print_debug "Headless machine; skipping Vicinae."
+        return 0
+    fi
+
+    if brew list --cask vicinae &>/dev/null; then
+        print_debug "Vicinae is already installed."
+        return 0
+    fi
+
+    if [[ -e /Applications/Vicinae.app || -L /Applications/Vicinae.app ]]; then
+        print_debug "Vicinae is already installed outside Homebrew; leaving it untouched."
+        return 0
+    fi
+
+    local _arch
+    _arch=$(uname -m 2>/dev/null || true)
+    if [[ "${_arch}" != "arm64" ]]; then
+        print_debug "Vicinae requires Apple Silicon; skipping."
+        return 0
+    fi
+
+    local _macos_version
+    _macos_version=$(sw_vers -productVersion 2>/dev/null || true)
+    if [[ ! "${_macos_version}" =~ ^([0-9]+)(\.([0-9]+))? ]]; then
+        print_error "Could not read the macOS version; skipping Vicinae."
+        return 1
+    fi
+    if (( BASH_REMATCH[1] < 14 || (BASH_REMATCH[1] == 14 && ${BASH_REMATCH[3]:-0} < 4) )); then
+        print_debug "Vicinae requires macOS 14.4 or later; skipping on macOS ${_macos_version}."
+        return 0
+    fi
+
+    print_message "Installing Vicinae..."
+    if ! brew install --cask vicinae; then
+        print_error "Failed to install Vicinae."
+        return 1
+    fi
+    print_success "Vicinae installed."
+}
+
 configure_power_settings() {
     if [[ "${HEADLESS:-}" != "1" ]]; then
         return
@@ -10308,7 +10350,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 346 | Last changed: Upload setup logs under the Mac's LocalHostName instead of the router-assigned hostname${NC}"
+    echo -e "${GRAY}Version 347 | Last changed: Install the Vicinae launcher on headed Macs${NC}"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10342,6 +10384,7 @@ run_setup_tasks() {
         install_nerd_font || _setup_had_errors=1
         install_betterdisplay || _setup_had_errors=1
         install_fluidvoice || _setup_had_errors=1
+        install_vicinae || _setup_had_errors=1
 
         configure_power_settings
 

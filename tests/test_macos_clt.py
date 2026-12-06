@@ -155,7 +155,7 @@ class CLT(unittest.TestCase):
                     'SELECTED': '/Applications/Xcode-27.0.0.app/Contents/Developer'}, caller=True)
                 for name in common + (() if persona == 'secondary' else
                         ('install_core_packages', 'install_gcloud_cli', 'setup_tailscale',
-                         'install_fluidvoice', 'update_brew')):
+                         'install_fluidvoice', 'install_vicinae', 'update_brew')):
                     self.assertIn('work:' + name, calls)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(calls.count('final:0'), 1)
@@ -167,7 +167,7 @@ class CLT(unittest.TestCase):
     def test_actual_failures_continue_later_work_and_finalize_nonzero(self):
         for task in ('install_homebrew', 'install_core_packages',
                      'install_secrets_manager', 'install_gcloud_cli', 'setup_tailscale',
-                     'install_nerd_font', 'install_betterdisplay', 'install_fluidvoice', 'initialize_chezmoi',
+                     'install_nerd_font', 'install_betterdisplay', 'install_fluidvoice', 'install_vicinae', 'initialize_chezmoi',
                      'install_opencode_cli', 'install_gitea_client',
                      'install_bun', 'install_sfw', 'retire_gemini_cli',
                      'install_portless_cli', 'setup_bb_machine', 'refresh_bb_plugins',

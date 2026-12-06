@@ -2275,6 +2275,40 @@ install_ntn_cli() {
     fi
 }
 
+install_vicinae() {
+    local arch installer
+
+    if [[ "${HEADLESS:-}" == "1" ]]; then
+        print_debug "Headless machine; skipping Vicinae."
+        return 0
+    fi
+
+    arch=$(uname -m 2>/dev/null || true)
+    case "${arch}" in
+        x86_64|aarch64) ;;
+        *)
+            print_debug "Vicinae has no ${arch:-unknown} Linux build; skipping."
+            return 0
+            ;;
+    esac
+
+    if ! installer=$(curl -fsSL --max-time 60 https://vicinae.com/install); then
+        print_error "Failed to download the Vicinae installer."
+        return 1
+    fi
+
+    print_message "Installing or updating Vicinae in ~/.local..."
+    if ! TERM="${TERM:-dumb}" bash -c "${installer}" vicinae-install --prefix "${HOME}/.local" < /dev/null; then
+        print_error "Failed to install Vicinae."
+        return 1
+    fi
+
+    if ! systemctl --user enable vicinae.service > /dev/null 2>&1; then
+        print_warning "Vicinae is installed, but its user service could not be enabled; start it with 'vicinae server'."
+    fi
+    print_success "Vicinae is installed and up to date."
+}
+
 install_agy_cli() {
     local os
     local arch
@@ -9631,7 +9665,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 216 | Last changed: Refresh Pi packages without failing on unreachable private pstack-claude"
+    echo -e "${GRAY}Version 217 | Last changed: Install the Vicinae launcher on headed machines"
 
     if ! acquire_setup_lock; then
         return 1
@@ -9753,6 +9787,7 @@ HELPER_EOF
     install_codex_cli || return 1
     install_portless_cli
     install_ntn_cli
+    install_vicinae || _setup_had_errors=1
     if setup_has_agent_ide bb; then
         setup_bb_machine bazzite || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
         refresh_bb_plugins ready || _setup_had_errors=1
