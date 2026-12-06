@@ -32,6 +32,7 @@ if args[0]=='update' and os.environ.get('FIXTURE_UPDATE_FAILURES'):
     settings=pathlib.Path(os.environ['PI_CODING_AGENT_DIR'])/'settings.json'
     declared=[p if isinstance(p,str) else p['source'] for p in json.loads(settings.read_text()).get('packages',[])]
     targets=[args[2]] if args[1]=='--extension' else declared
+    if args[1]=='--extension' and args[2].startswith('.') and not pathlib.Path(args[2]).exists(): sys.exit(1)
     sys.exit(1 if any(t in broken for t in targets) else 0)
 if args[0]=='update': sys.exit(0)
 assert args[0]=='install' and args[2:]==['--no-approve']
@@ -333,6 +334,11 @@ print_warning() { printf 'WARNING: %s\n' "$*"; }
                          ('failed:native-command', each('npm:user-package@1.2.3')))
         self.assertEqual(refresh(['https://github.com/scowalt/pstack-claude'], private),
                          ('failed:native-command', each('npm:user-package@1.2.3', private)))
+
+        local = '../local-extension'
+        (self.agent.parent / 'local-extension').mkdir()
+        self.settings.write_text(json.dumps({'packages': [local, private]}))
+        self.assertEqual(refresh([private], private), ('ok', each(local)))
 
     def test_unsafe_metadata_and_duplicate_or_unsupported_sources_block_native_install(self):
         original = self.settings.read_bytes()
