@@ -15,7 +15,7 @@
     "GitHub.cli",
     "Oven-sh.Bun",
     "Beeper.Beeper",
-    "Flow-Launcher.Flow-Launcher",
+    "Vicinae.Vicinae",
     "gerardog.gsudo",
     "strayge.tray-monitor",
     "DEVCOM.JetBrainsMonoNerdFont",
@@ -9421,7 +9421,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 222 | Last changed: Refresh Pi packages without failing on unreachable private pstack-claude"
+    Write-Host "Version 223 | Last changed: Install Vicinae instead of Flow Launcher"
 
     Assert-HeadlessUnsupported
 
