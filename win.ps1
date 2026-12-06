@@ -7986,7 +7986,7 @@ function optionalDependencies(ctx) {
     if (!regular(ctx, path.join(root, 'playwright-core/cli.js')).length) fail('dependency-conflict');
     ctx.optional = root;
 }
-function nativePi(args) {
+function nativePi(args, cwd) {
     const env = { ...process.env };
     delete env.NODE_OPTIONS; delete env.NODE_PATH;
     let command = 'pi', input;
@@ -7998,7 +7998,7 @@ function nativePi(args) {
         input = JSON.stringify({ arguments: args });
         args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')];
     }
-    const result = spawnSync(command, args, { env, input, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: true });
+    const result = spawnSync(command, args, { cwd, env, input, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: true });
     return !result.error && !result.signal && result.status === 0;
 }
 function protectDependencies(ctx) {
@@ -8054,7 +8054,7 @@ function maintain(ctx, mode, expected, skip = []) {
             .filter(source => !skip.includes(source)).map(source => ['update', '--extension', source, '--no-approve']);
     const transaction = protectDependencies(ctx);
     let ok = false;
-    try { ok = commands.every(args => nativePi(args)); }
+    try { ok = commands.every(args => nativePi(args, ctx.agent)); }
     finally { restoreDependencies(transaction); }
     if (!ok) fail('native-command');
     if (mode === 'refresh' && ctx.source) {
