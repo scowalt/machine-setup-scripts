@@ -77,6 +77,41 @@ finish_setup_log 23
                 self.assertEqual(code_dir.stat().st_mode & 0o777, 0o775)
                 self.assertEqual((home / 'transport').read_text().splitlines(), ['fixture-upload'])
 
+    def test_upload_names_the_machine(self):
+        neo = '#!/bin/sh\n[ "$*" = "--get LocalHostName" ] && echo Scotts-MacBook-Neo\n'
+        router = '#!/bin/sh\necho Mac.lan\n'
+        fail = '#!/bin/sh\nexit 1\n'
+        empty = '#!/bin/sh\n'
+        cases = [(name, {'scutil': neo, 'hostname': router}, 'Mac.lan') for name in BASH if name != 'mac.sh']
+        cases += [
+            ('mac.sh', {'scutil': neo, 'hostname': router}, 'Scotts-MacBook-Neo'),
+            ('mac.sh', {'scutil': fail, 'hostname': router}, 'Mac.lan'),
+            ('mac.sh', {'scutil': empty, 'hostname': router}, 'Mac.lan'),
+            ('mac.sh', {'hostname': router}, 'Mac.lan'),
+            ('mac.sh', {'scutil': fail, 'hostname': fail}, 'unknown'),
+            ('mac.sh', {'scutil': empty, 'hostname': empty}, 'unknown'),
+        ]
+        for name, stubs, expected in cases:
+            with self.subTest(script=name, stubs=sorted(stubs), expected=expected), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = Path(tmp) / 'bin'
+                bin_dir.mkdir()
+                stubs = dict(stubs, curl='#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/curl-args"\n')
+                for tool, body in stubs.items():
+                    (bin_dir / tool).write_text(body)
+                    (bin_dir / tool).chmod(0o755)
+                log = Path(tmp) / 'setup.log'
+                log.write_text('fixture log body\n')
+                code = function((ROOT / name).read_text(), 'upload_log') + '''
+print_debug() { :; }; print_warning() { echo "$*"; }
+SETUP_LOG_FILE="$HOME/setup.log"
+upload_log
+'''
+                result = subprocess.run(['/bin/bash', '-c', code], cwd=tmp, capture_output=True, text=True,
+                                        env={'PATH': f'{bin_dir}:/bin', 'HOME': tmp}, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                args = (Path(tmp) / 'curl-args').read_text().splitlines()
+                self.assertIn(f'https://logs.scowalt.com/upload?hostname={expected}', args)
+
     @unittest.skipUnless(PWSH, 'Set PWSH_BIN; native Windows is not claimed')
     def test_default_windows_wrapper_dispatches_normal_tasks_and_preserves_failures(self):
         for task_failure in ('0', '1'):
