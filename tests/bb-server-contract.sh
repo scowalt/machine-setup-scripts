@@ -958,11 +958,9 @@ cat > "${watch_home}/.bb/bin/bb" <<'FAKE_BB'
 printf %s "${WATCH_AUTOMATION}"
 FAKE_BB
 watch_enabled='{"enabled": true}'
-printf '#!/bin/sh\n' > "${tmp}/watch-bin/infisical"
-mkdir -p "${watch_home}/.config/infisical"
-touch "${watch_home}/.config/infisical/mission-control.env"
-chmod +x "${watch_home}/.bb/bin/bb" "${tmp}/watch-bin/infisical"
-printf '{"infisical": "%s", "bb_fallback": "%s", "skill": "%s"}\n' "${tmp}/watch-bin/infisical" \
+printf '#!/bin/sh\n' > "${tmp}/watch-bin/secrets-cli"
+chmod +x "${watch_home}/.bb/bin/bb" "${tmp}/watch-bin/secrets-cli"
+printf '{"secrets_cli": "%s", "bb_fallback": "%s", "skill": "%s"}\n' "${tmp}/watch-bin/secrets-cli" \
     "${watch_home}/.bb/bin/bb" "${watch_home}/skill/SKILL.md" > "${watch_home}/.local/share/machine-setup-log-watch/config.json"
 watch_check() {
     WATCH_AUTOMATION="${WATCH_AUTOMATION:-${watch_enabled}}" HOME="${watch_home}" PATH="${tmp}/watch-bin:${PATH}" BB_TEST_HELPERS="${tmp}/helpers.sh" \
@@ -970,14 +968,12 @@ watch_check() {
 }
 watch_output=$(watch_check)
 [[ "${watch_output}" == *'Setup log watcher is installed'* && "${watch_output}" != *'check:'* ]] || exit 1
-rm "${watch_home}/.config/infisical/mission-control.env"
 watch_output=$(WATCH_AUTOMATION='{"enabled": false}' watch_check)
-[[ "${watch_output}" == *'check: infisical-credentials is missing'* && "${watch_output}" == *'check: automation is missing'* ]] || exit 1
-touch "${watch_home}/.config/infisical/mission-control.env"
+[[ "${watch_output}" == *'check: automation is missing'* ]] || exit 1
 rm "${watch_home}/skill/SKILL.md" "${watch_home}/.local/state/machine-setup-log-watch/state.sqlite3"
 watch_output=$(watch_check)
 [[ "${watch_output}" == *'check: config-paths is missing'* && "${watch_output}" == *'check: dedupe-state is missing'* ]] || exit 1
-[[ "${watch_output}" != *'watcher-files'* && "${watch_output}" != *'infisical-credentials'* ]] || exit 1
+[[ "${watch_output}" != *'watcher-files'* ]] || exit 1
 rm -r "${watch_home}/.local/share/machine-setup-log-watch"
 watch_output=$(watch_check)
 [[ "${watch_output}" == *'check: watcher-files is missing'* ]] || exit 1
