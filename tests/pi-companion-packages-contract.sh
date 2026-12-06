@@ -19,6 +19,7 @@ for file in "${bash_setup_scripts[@]}"; do
     mkdir -p "${mock_bin}" "${test_root}/home"
     printf '%s\n' 'npm:pi-ask-user' 'git:github.com/michael-denyer/pstack-claude' > "${package_state}"
     : > "${command_log}"
+    unreachable_log="${test_root}/unreachable"
 
     printf '#!/usr/bin/env bash\nexit 0\n' > "${mock_bin}/npm"
     cat > "${mock_bin}/pi" <<'MOCK_PI'
@@ -71,6 +72,7 @@ MOCK_PI
         PATH="${mock_bin}:${PATH}" \
         PI_MOCK_PACKAGE_STATE="${package_state}" \
         PI_MOCK_COMMAND_LOG="${command_log}" \
+        UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
             source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
@@ -78,7 +80,10 @@ MOCK_PI
             print_warning() { :; }
             setup_pi_companion_packages > /dev/null
             setup_pi_companion_packages > /dev/null
+            printf "%s" "${PI_UNREACHABLE_PACKAGES[*]}" > "${UNREACHABLE_LOG}"
         '
+
+    [[ ! -s "${unreachable_log}" ]] || fail "${file}: reachable packages were recorded as unreachable"
 
     for legacy in 'npm:pi-ask-user' 'git:github.com/michael-denyer/pstack-claude'; do
         if grep -Fxq -- "${legacy}" "${package_state}"; then
@@ -126,13 +131,23 @@ MOCK_PI
         PI_MOCK_COMMAND_LOG="${command_log}" \
         PI_MOCK_FAIL_PRIVATE_PSTACK=1 \
         WARNING_LOG="${warning_log}" \
+        UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
             source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { printf "%s\n" "$*" >> "${WARNING_LOG}"; }
             setup_pi_companion_packages > /dev/null
+            printf "%s" "${PI_UNREACHABLE_PACKAGES[*]}" > "${UNREACHABLE_LOG}"
+            PI_MOCK_FAIL_PRIVATE_PSTACK=0 setup_pi_companion_packages > /dev/null
+            printf "%s" "${PI_UNREACHABLE_PACKAGES[*]}" > "${UNREACHABLE_LOG}.after-access"
         ' || fail "${file}: private pstack-claude auth failure should not fail setup_pi_companion_packages"
+
+    unreachable=$(< "${unreachable_log}")
+    [[ "${unreachable}" == 'git:github.com/scowalt/pstack-claude' ]] || \
+        fail "${file}: inaccessible private pstack-claude was not recorded as unreachable"
+    [[ ! -s "${unreachable_log}.after-access" ]] || \
+        fail "${file}: a later run with access kept pstack-claude in the unreachable list"
 
     grep -Fq 'Skipping private Pi package git:github.com/scowalt/pstack-claude' "${warning_log}" || \
         fail "${file}: missing skip warning when private pstack-claude is inaccessible"
@@ -148,15 +163,20 @@ MOCK_PI
         PI_MOCK_PACKAGE_STATE="${package_state}" \
         PI_MOCK_COMMAND_LOG="${command_log}" \
         PI_MOCK_FAIL_PUBLIC_PACKAGE=1 \
+        UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
             source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { :; }
-            setup_pi_companion_packages > /dev/null
+            status=0
+            setup_pi_companion_packages > /dev/null || status=$?
+            printf "%s" "${PI_UNREACHABLE_PACKAGES[*]}" > "${UNREACHABLE_LOG}"
+            exit "${status}"
         '; then
         fail "${file}: public companion package failure should fail setup_pi_companion_packages"
     fi
+    [[ ! -s "${unreachable_log}" ]] || fail "${file}: a public package failure was recorded as unreachable"
 
     rm -rf "${test_root}"
 done

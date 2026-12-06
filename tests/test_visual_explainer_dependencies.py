@@ -173,7 +173,8 @@ class OptionalDependencies(unittest.TestCase):
                     result = self.f.wrapper(script, refresh=refresh, overrides={'FIXTURE_NATIVE_FAILURE': '1'})
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertNotIn('SUCCESS:', result.stdout)
-                    self.assertIn('failed:native-command', result.stdout + result.stderr)
+                    self.assertIn('Pi package refresh: the native `pi update` command failed.' if refresh
+                                  else 'Visual Explainer: failed:native-command', result.stdout + result.stderr)
                     self.assertTrue(self.f.calls.exists(), 'The native command must actually fail after cleanup')
                     self.assertEqual(self.snapshot(), before)
                     self.assertFalse(self.saved.exists())
