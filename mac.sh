@@ -9151,7 +9151,11 @@ upload_log() {
         return 0
     fi
 
-    setup_hostname=$(hostname 2>/dev/null) || setup_hostname="unknown"
+    setup_hostname=$(scutil --get LocalHostName 2>/dev/null) || setup_hostname=""
+    if [[ -z "${setup_hostname}" ]]; then
+        setup_hostname=$(hostname 2>/dev/null) || setup_hostname=""
+    fi
+    setup_hostname="${setup_hostname:-unknown}"
     print_debug "Uploading log to logs.scowalt.com..."
     if ! curl --fail --silent -X POST \
         -F "file=@${SETUP_LOG_FILE}" \
@@ -10304,7 +10308,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 345 | Last changed: Refresh Pi packages without failing on unreachable private pstack-claude${NC}"
+    echo -e "${GRAY}Version 346 | Last changed: Upload setup logs under the Mac's LocalHostName instead of the router-assigned hostname${NC}"
 
     if ! acquire_setup_lock; then
         return 1
