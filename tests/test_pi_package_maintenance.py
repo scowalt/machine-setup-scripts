@@ -45,7 +45,14 @@ if action=='list':
     print('\n'.join(state.get('packages',[]))); sys.exit(0)
 if action=='update':
     if state.get('fail') == 'update': sys.exit(1)
-    sys.exit(0)
+    broken=state.get('unreachable',[])+state.get('fail_update',[])
+    if not broken: sys.exit(0)
+    settings=pathlib.Path(os.environ['PI_CODING_AGENT_DIR'])/'settings.json'
+    declared=[p if isinstance(p,str) else p['source'] for p in json.loads(settings.read_text()).get('packages',[])]
+    targets=[args[2]] if args[1:2]==['--extension'] else declared
+    sys.exit(1 if any(t in broken for t in targets) else 0)
+if action=='install' and package in state.get('unreachable',[]):
+    print("fatal: could not read Username for 'https://github.com': terminal prompts disabled"); sys.exit(1)
 if action=='remove':
     filtered=[p for p in state.get('packages',[]) if identity(p)!=identity(package)]
     if filtered==state.get('packages',[]): print('No matching package found'); sys.exit(1)
@@ -103,7 +110,7 @@ class PackageMaintenance(unittest.TestCase):
                     'PATH': os.pathsep.join([str(self.bin), str(Path(NODE).parent), os.defpath]),
                     'FIXTURE_STATE': str(self.statefile), 'LC_ALL': 'C', 'PI_OFFLINE': '1'}
 
-    def run_helper(self, script, helper):
+    def run_helper(self, script, *helpers):
         self.statefile.write_text(json.dumps(self.state))
         names = [pair[1 if script.endswith('.ps1') else 0] for pair in FUNCTIONS.values()]
         if script.endswith('.ps1'):
@@ -127,7 +134,7 @@ foreach ($definition in $ast.EndBlock.Statements) {
     }
 }
 '''
-            code += '\n$result=' + FUNCTIONS[helper][1] + '\nif ($result -isnot [bool]) { Write-Host "INVALID-RESULT"; exit 99 }; if (-not $result) { exit 1 }\n'
+            code += '\n$result=' + ' -and '.join('(' + FUNCTIONS[helper][1] + ')' for helper in helpers) + '\nif ($result -isnot [bool]) { Write-Host "INVALID-RESULT"; exit 99 }; if (-not $result) { exit 1 }\n'
             fixture = self.root / 'fixture.ps1'
             fixture.write_text(code)
             command = [PWSH, '-NoProfile', '-NonInteractive', '-File', str(fixture)]
@@ -139,7 +146,7 @@ print_debug() { :; }
 print_success() { printf 'SUCCESS: %s\\n' "$*"; }
 print_warning() { printf 'WARNING: %s\\n' "$*"; }
 print_error() { printf 'ERROR: %s\\n' "$*"; }
-''' + '\n'.join(extract(script, name) for name in names) + '\n' + FUNCTIONS[helper][0] + '\n'
+''' + '\n'.join(extract(script, name) for name in names) + '\n' + ' && '.join(FUNCTIONS[helper][0] for helper in helpers) + '\n'
             code = bash_definitions(script) + '\n' + code
             command = ['bash', '--noprofile', '--norc']
         result = run_with_file_stdin(command, code, env={**self.env, 'FIXTURE_SOURCE': str(ROOT / script)}, cwd=self.root,
@@ -722,8 +729,40 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertNotIn('SUCCESS:', result.stdout)
                     if case != 'command': self.assertFalse(calls.exists())
-                    else: self.assertEqual(json.loads(calls.read_text().strip()), ['update', '--extensions', '--no-approve'])
+                    else:
+                        self.assertEqual(json.loads(calls.read_text().strip()), ['update', '--extensions', '--no-approve'])
+                        self.assertIn('Pi package refresh: the native `pi update` command failed.', result.stdout + result.stderr)
+                        self.assertNotIn('Visual Explainer', result.stdout + result.stderr)
                     if target.is_symlink(): target.unlink()
+
+    def test_refresh_skips_only_the_private_package_the_companion_step_could_not_reach(self):
+        self.env.pop('PI_OFFLINE')
+        private = 'git:github.com/scowalt/pstack-claude'
+        declared = ['npm:pi-web-access', private, 'git:github.com/scowalt/skills', 'git:github.com/janestreet/agent_skills']
+        settings = self.agent / 'settings.json'
+        calls = self.statefile.with_suffix('.calls')
+        each = lambda *sources: [['update', '--extension', source, '--no-approve'] for source in sources]
+        for script in (*BASH, *(['win.ps1'] if PWSH else [])):
+            for case in ('unreachable', 'reachable', 'other-failure'):
+                with self.subTest(script=script, case=case):
+                    settings.write_text(json.dumps({'packages': declared}))
+                    self.state = {'packages': list(declared), 'unreachable': [] if case == 'reachable' else [private]}
+                    if case == 'other-failure': self.state['fail_update'] = ['git:github.com/scowalt/skills']
+                    calls.unlink(missing_ok=True)
+                    result = self.run_helper(script, 'companions', 'refresh')
+                    updates = [call for call in map(json.loads, calls.read_text().splitlines()) if call[0] == 'update']
+                    if case == 'unreachable':
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn('Skipping private Pi package ' + private, result.stdout)
+                        self.assertEqual(updates, each(*(source for source in declared if source != private)))
+                    elif case == 'reachable':
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(updates, [['update', '--extensions', '--no-approve']])
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertEqual(updates, each('npm:pi-web-access', 'git:github.com/scowalt/skills'))
+                        self.assertIn('Pi package refresh: the native `pi update` command failed.', result.stdout + result.stderr)
+                        self.assertNotIn('Visual Explainer', result.stdout + result.stderr)
 
     def test_refresh_noncanonical_git_aliases_fail_closed_before_update(self):
         self.env.pop('PI_OFFLINE')

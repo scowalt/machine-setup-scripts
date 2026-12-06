@@ -27,6 +27,13 @@ args=sys.argv[1:]
 root=pathlib.Path(os.environ['FIXTURE_ROOT'])
 with (root/'calls').open('a') as stream: stream.write(json.dumps(args)+'\n')
 if os.environ.get('NODE_OPTIONS') or os.environ.get('NODE_PATH'): sys.exit(99)
+if args[0]=='update' and os.environ.get('FIXTURE_UPDATE_FAILURES'):
+    broken=os.environ['FIXTURE_UPDATE_FAILURES'].split(',')
+    settings=pathlib.Path(os.environ['PI_CODING_AGENT_DIR'])/'settings.json'
+    declared=[p if isinstance(p,str) else p['source'] for p in json.loads(settings.read_text()).get('packages',[])]
+    targets=[args[2]] if args[1]=='--extension' else declared
+    if args[1]=='--extension' and args[2].startswith('.') and not pathlib.Path(args[2]).exists(): sys.exit(1)
+    sys.exit(1 if any(t in broken for t in targets) else 0)
 if args[0]=='update': sys.exit(0)
 assert args[0]=='install' and args[2:]==['--no-approve']
 failure=os.environ.get('FIXTURE_FAILURE','')
@@ -135,10 +142,11 @@ class VisualExplainerTests(unittest.TestCase):
         (prompts / 'share-unverified.md').write_text('SECRET-SENTINEL unknown legacy prompt')
         return skill, prompts
 
-    def policy(self, mode='plan', source=SOURCE, prelude=''):
+    def policy(self, mode='plan', source=SOURCE, prelude='', rest=None):
         program = self.root / 'policy.cjs'
         program.write_text(prelude + '\nprocess.exitCode=require(' + json.dumps(str(CORE)) + ').main(process.argv.slice(2));\n')
-        return subprocess.run([NODE, str(program), mode, str(self.home), str(self.agent), source],
+        rest = [source] if rest is None else list(rest)
+        return subprocess.run([NODE, str(program), mode, str(self.home), str(self.agent), *rest],
                               env=self.env, cwd=self.root, text=True, capture_output=True, timeout=30)
 
     def wrapper(self, script, refresh=False, overrides=None):
@@ -300,9 +308,37 @@ print_warning() { printf 'WARNING: %s\n' "$*"; }
                     result = self.wrapper(script, overrides={'FIXTURE_FAILURE': failure})
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertNotIn('SUCCESS:', result.stdout)
+                    if failure == 'command':
+                        self.assertIn('Visual Explainer: failed:native-command', result.stdout + result.stderr)
                     self.assertTrue((skill / 'SKILL.md').exists())
                     self.assertTrue((prompts / 'diff-review.md').exists())
                     shutil.rmtree(skill); shutil.rmtree(prompts)
+
+    def test_refresh_with_skipped_sources_updates_every_other_declared_package_alone(self):
+        self.installed()
+        private = 'git:github.com/scowalt/pstack-claude'
+        self.settings.write_text(json.dumps({'packages': ['npm:user-package@1.2.3', {'source': private, 'skills': []}, SOURCE]}))
+
+        def refresh(skip, failures):
+            self.calls.unlink(missing_ok=True)
+            self.env['FIXTURE_UPDATE_FAILURES'] = failures
+            result = self.policy('refresh', rest=skip)
+            return result.stdout.strip(), [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+        each = lambda *sources: [['update', '--extension', source, '--no-approve'] for source in sources]
+        everything = [['update', '--extensions', '--no-approve']]
+        self.assertEqual(refresh([private], private), ('ok', each('npm:user-package@1.2.3', SOURCE)))
+        self.assertEqual(refresh([], ''), ('ok', everything))
+        self.assertEqual(refresh([], private), ('failed:native-command', everything))
+        self.assertEqual(refresh([private], 'npm:user-package@1.2.3'),
+                         ('failed:native-command', each('npm:user-package@1.2.3')))
+        self.assertEqual(refresh(['https://github.com/scowalt/pstack-claude'], private),
+                         ('failed:native-command', each('npm:user-package@1.2.3', private)))
+
+        local = '../local-extension'
+        (self.agent.parent / 'local-extension').mkdir()
+        self.settings.write_text(json.dumps({'packages': [local, private]}))
+        self.assertEqual(refresh([private], private), ('ok', each(local)))
 
     def test_unsafe_metadata_and_duplicate_or_unsupported_sources_block_native_install(self):
         original = self.settings.read_bytes()

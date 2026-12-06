@@ -1,5 +1,5 @@
 function Invoke-PiVisualExplainerPolicy {
-    param([string]$Mode, [string]$Source = '')
+    param([string]$Mode, [string]$Source = '', [string[]]$Skip = @())
     $code = @'
 @PI_VISUAL_EXPLAINER_CORE@
 '@
@@ -7,10 +7,12 @@ function Invoke-PiVisualExplainerPolicy {
     $agentPath = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $homePath '.pi/agent' }
     $savedOptions = $env:NODE_OPTIONS; $savedPath = $env:NODE_PATH
     $result = ''; $status = $null
+    $nodeArguments = @('--input-type=commonjs', '-', $Mode, $homePath, $agentPath)
+    if ($Mode -ceq 'refresh') { $nodeArguments += @($Skip | Where-Object { $_ }) } else { $nodeArguments += $Source }
     try {
         $env:NODE_OPTIONS = $null; $env:NODE_PATH = $null
         $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
-        $output = @($code | & node --input-type=commonjs - $Mode $homePath $agentPath $Source 2>$null)
+        $output = @($code | & node @nodeArguments 2>$null)
         $status = $LASTEXITCODE
         $result = ($output -join "`n").TrimEnd("`r", "`n")
     } catch { $result = 'failed:unknown' }
@@ -24,6 +26,8 @@ function Invoke-PiVisualExplainerPolicy {
     }
     if ($result -ceq 'failed:dependency-recovery') {
         Write-Warning 'Visual Explainer: failed:dependency-recovery. Inspect .setup-visual-explainer-dependencies in the active Pi profile; saved dependencies were not deleted or overwritten.'
+    } elseif ($Mode -ceq 'refresh' -and $result -ceq 'failed:native-command') {
+        Write-Warning 'Pi package refresh: the native `pi update` command failed.'
     } else {
         Write-Warning "Visual Explainer: $result. Existing custom resources and diagrams were preserved; reconcile conflicts before retrying."
     }

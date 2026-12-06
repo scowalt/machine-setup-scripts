@@ -7069,8 +7069,11 @@ PI_PACKAGE_REFRESH_JS
     fi
 
     print_message "Refreshing packages in the active global Pi profile..."
-    if pi_visual_explainer_policy refresh; then
+    if pi_visual_explainer_policy refresh "${PI_UNREACHABLE_PACKAGES[@]}"; then
         print_success "Pi packages refreshed in the active global profile."
+        if [[ "${#PI_UNREACHABLE_PACKAGES[@]}" -gt 0 ]]; then
+            print_message "Skipped refreshing unreachable Pi package(s): ${PI_UNREACHABLE_PACKAGES[*]}"
+        fi
         return 0
     fi
     print_warning "Pi package refresh failed. Required refresh is incomplete."
@@ -7878,7 +7881,7 @@ function optionalDependencies(ctx) {
     if (!regular(ctx, path.join(root, 'playwright-core/cli.js')).length) fail('dependency-conflict');
     ctx.optional = root;
 }
-function nativePi(args) {
+function nativePi(args, cwd) {
     const env = { ...process.env };
     delete env.NODE_OPTIONS; delete env.NODE_PATH;
     let command = 'pi', input;
@@ -7890,7 +7893,7 @@ function nativePi(args) {
         input = JSON.stringify({ arguments: args });
         args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')];
     }
-    const result = spawnSync(command, args, { env, input, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: true });
+    const result = spawnSync(command, args, { cwd, env, input, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: true });
     return !result.error && !result.signal && result.status === 0;
 }
 function protectDependencies(ctx) {
@@ -7937,12 +7940,16 @@ function restoreDependencies(transaction) {
         fs.rmdirSync(recovery);
     } catch { fail('dependency-recovery'); }
 }
-function maintain(ctx, mode, expected) {
+function maintain(ctx, mode, expected, skip = []) {
     if (mode === 'install' && expected !== (ctx.source || SOURCE)) fail('unverified-install');
     recheck(ctx); acl(ctx); recheck(ctx);
+    const commands = mode === 'install' ? [['install', expected, '--no-approve']]
+        : !skip.length ? [['update', '--extensions', '--no-approve']]
+        : (ctx.settings.packages || []).map(entry => typeof entry === 'string' ? entry : entry.source)
+            .filter(source => !skip.includes(source)).map(source => ['update', '--extension', source, '--no-approve']);
     const transaction = protectDependencies(ctx);
     let ok = false;
-    try { ok = nativePi(mode === 'install' ? ['install', expected, '--no-approve'] : ['update', '--extensions', '--no-approve']); }
+    try { ok = commands.every(args => nativePi(args, ctx.agent)); }
     finally { restoreDependencies(transaction); }
     if (!ok) fail('native-command');
     if (mode === 'refresh' && ctx.source) {
@@ -8039,12 +8046,13 @@ function migration(ctx, tree) {
 }
 function main(args) {
     try {
-        const [mode, home, agent, expected] = args;
+        const [mode, home, agent, ...rest] = args;
+        const expected = rest[0];
         if (!['plan', 'finish', 'install', 'refresh'].includes(mode)) fail('invalid-mode');
         const ctx = context(home, agent, mode === 'refresh');
         if ((mode !== 'refresh' || ctx.source) && stat(ctx.checkout)) checkout(ctx);
         if (mode === 'install' || mode === 'refresh') {
-            maintain(ctx, mode, expected);
+            maintain(ctx, mode, expected, mode === 'refresh' ? rest : []);
             console.log('ok');
             return 0;
         }
@@ -8080,6 +8088,9 @@ PI_VISUAL_EXPLAINER_JS
     esac
     if [[ "${_result}" == failed:dependency-recovery ]]; then
         print_warning 'Visual Explainer: failed:dependency-recovery. Inspect .setup-visual-explainer-dependencies in the active Pi profile; saved dependencies were not deleted or overwritten.' >&2
+    elif [[ "${_mode}" == refresh && "${_result}" == failed:native-command ]]; then
+        # shellcheck disable=SC2016
+        print_warning 'Pi package refresh: the native `pi update` command failed.' >&2
     else
         print_warning "Visual Explainer: ${_result}. Existing custom resources and diagrams were preserved; reconcile conflicts before retrying." >&2
     fi
@@ -8127,6 +8138,7 @@ setup_pi_companion_packages() {
     local _output=""
     local _list_output=""
 
+    PI_UNREACHABLE_PACKAGES=()
     if ! command -v npm &> /dev/null; then
         print_warning "npm not found. Cannot install Pi companion packages."
         print_debug "Install Node.js/npm, then install these Pi packages manually: ${_packages[*]}"
@@ -8165,6 +8177,7 @@ setup_pi_companion_packages() {
             fi
         elif [[ "${_package}" == "git:github.com/scowalt/pstack-claude" ]] && grep -Eiq 'Repository not found|Authentication failed|could not read Username|terminal prompts disabled|Permission denied|403' <<< "${_output}"; then
             print_warning "Skipping private Pi package ${_package}: no GitHub HTTPS access (configure gh auth or GH_TOKEN_SCOWALT with access to scowalt/pstack-claude)."
+            PI_UNREACHABLE_PACKAGES+=("${_package}")
         else
             print_warning "Failed to install Pi package ${_package}: ${_output}"
             _had_failure=1
@@ -11497,9 +11510,10 @@ run_setup_tasks() {
     local _setup_had_errors=0
     local _pi_go_ready=0
     local PI_PROFILE_MUTATIONS_BLOCKED=0
+    local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 381 | Last changed: Wait for DNS after apt upgrade and reuse matching GitHub CLI keyring"
+    echo -e "${GRAY}Version 382 | Last changed: Refresh Pi packages without failing on unreachable private pstack-claude"
 
     if ! acquire_setup_lock; then
         return 1
