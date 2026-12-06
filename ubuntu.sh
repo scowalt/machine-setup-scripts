@@ -11342,11 +11342,11 @@ check_setup_log_watcher() {
         /usr/bin/python3 -I - "${_share}/config.json" 2> /dev/null <<'SETUP_LOG_WATCH_CONFIG_PY' || _missing+=(config-paths)
 import json, os, sys
 config = json.load(open(sys.argv[1]))
-sys.exit(not (os.access(config['doppler'], os.X_OK) and os.access(config['bb_fallback'], os.X_OK)
+sys.exit(not (os.access(config['infisical'], os.X_OK) and os.access(config['bb_fallback'], os.X_OK)
               and os.path.isfile(config['skill'])))
 SETUP_LOG_WATCH_CONFIG_PY
     fi
-    command -v doppler &> /dev/null && doppler me &> /dev/null < /dev/null || _missing+=(doppler-login)
+    [[ -r "${HOME}/.config/infisical/mission-control.env" ]] || _missing+=(infisical-credentials)
     "${_bb}" automation show auto_kskfy0--uso --project proj_cb6sbrbmxg --json < /dev/null 2> /dev/null |
         /usr/bin/python3 -I -c 'import json, sys; sys.exit(json.load(sys.stdin).get("enabled") is not True)' 2> /dev/null ||
         _missing+=(automation)
@@ -11547,7 +11547,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 383 | Last changed: Install the Vicinae launcher on headed machines"
+    echo -e "${GRAY}Version 384 | Last changed: Setup log watcher reads its tokens from Infisical"
 
     if ! acquire_setup_lock; then
         return 1
