@@ -7146,8 +7146,11 @@ try {
         return $false
     }
     Write-Message 'Refreshing packages in the active global Pi profile...'
-    if ((Invoke-PiVisualExplainerPolicy -Mode refresh) -ceq 'ok') {
+    if ((Invoke-PiVisualExplainerPolicy -Mode refresh -Skip $script:PiUnreachablePackages) -ceq 'ok') {
         Write-Success 'Pi packages refreshed in the active global profile.'
+        if ($script:PiUnreachablePackages.Count -gt 0) {
+            Write-Message "Skipped refreshing unreachable Pi package(s): $($script:PiUnreachablePackages -join ' ')"
+        }
         return $true
     }
     Write-Warning 'Pi package refresh failed. Required refresh is incomplete.'
@@ -7721,7 +7724,7 @@ function Setup-PiClaudeBridge {
 
 $null = 'BEGIN_GENERATED_PI_VISUAL_EXPLAINER'
 function Invoke-PiVisualExplainerPolicy {
-    param([string]$Mode, [string]$Source = '')
+    param([string]$Mode, [string]$Source = '', [string[]]$Skip = @())
     $code = @'
 'use strict';
 
@@ -8042,12 +8045,16 @@ function restoreDependencies(transaction) {
         fs.rmdirSync(recovery);
     } catch { fail('dependency-recovery'); }
 }
-function maintain(ctx, mode, expected) {
+function maintain(ctx, mode, expected, skip = []) {
     if (mode === 'install' && expected !== (ctx.source || SOURCE)) fail('unverified-install');
     recheck(ctx); acl(ctx); recheck(ctx);
+    const commands = mode === 'install' ? [['install', expected, '--no-approve']]
+        : !skip.length ? [['update', '--extensions', '--no-approve']]
+        : (ctx.settings.packages || []).map(entry => typeof entry === 'string' ? entry : entry.source)
+            .filter(source => !skip.includes(source)).map(source => ['update', '--extension', source, '--no-approve']);
     const transaction = protectDependencies(ctx);
     let ok = false;
-    try { ok = nativePi(mode === 'install' ? ['install', expected, '--no-approve'] : ['update', '--extensions', '--no-approve']); }
+    try { ok = commands.every(args => nativePi(args)); }
     finally { restoreDependencies(transaction); }
     if (!ok) fail('native-command');
     if (mode === 'refresh' && ctx.source) {
@@ -8144,12 +8151,13 @@ function migration(ctx, tree) {
 }
 function main(args) {
     try {
-        const [mode, home, agent, expected] = args;
+        const [mode, home, agent, ...rest] = args;
+        const expected = rest[0];
         if (!['plan', 'finish', 'install', 'refresh'].includes(mode)) fail('invalid-mode');
         const ctx = context(home, agent, mode === 'refresh');
         if ((mode !== 'refresh' || ctx.source) && stat(ctx.checkout)) checkout(ctx);
         if (mode === 'install' || mode === 'refresh') {
-            maintain(ctx, mode, expected);
+            maintain(ctx, mode, expected, mode === 'refresh' ? rest : []);
             console.log('ok');
             return 0;
         }
@@ -8175,10 +8183,12 @@ module.exports = { main, matchesBlob, nativePi };
     $agentPath = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $homePath '.pi/agent' }
     $savedOptions = $env:NODE_OPTIONS; $savedPath = $env:NODE_PATH
     $result = ''; $status = $null
+    $nodeArguments = @('--input-type=commonjs', '-', $Mode, $homePath, $agentPath)
+    if ($Mode -ceq 'refresh') { $nodeArguments += @($Skip | Where-Object { $_ }) } else { $nodeArguments += $Source }
     try {
         $env:NODE_OPTIONS = $null; $env:NODE_PATH = $null
         $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
-        $output = @($code | & node --input-type=commonjs - $Mode $homePath $agentPath $Source 2>$null)
+        $output = @($code | & node @nodeArguments 2>$null)
         $status = $LASTEXITCODE
         $result = ($output -join "`n").TrimEnd("`r", "`n")
     } catch { $result = 'failed:unknown' }
@@ -8192,6 +8202,8 @@ module.exports = { main, matchesBlob, nativePi };
     }
     if ($result -ceq 'failed:dependency-recovery') {
         Write-Warning 'Visual Explainer: failed:dependency-recovery. Inspect .setup-visual-explainer-dependencies in the active Pi profile; saved dependencies were not deleted or overwritten.'
+    } elseif ($Mode -ceq 'refresh' -and $result -ceq 'failed:native-command') {
+        Write-Warning 'Pi package refresh: the native `pi update` command failed.'
     } else {
         Write-Warning "Visual Explainer: $result. Existing custom resources and diagrams were preserved; reconcile conflicts before retrying."
     }
@@ -8235,6 +8247,7 @@ function Setup-PiCompanionPackages {
         "git:github.com/janestreet/agent_skills"
     )
 
+    $script:PiUnreachablePackages = @()
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
         Write-Warning "npm not found. Cannot install Pi companion packages."
         Write-Debug "Install Node.js/npm, then install these Pi packages manually: $($packages -join ', ')"
@@ -8299,6 +8312,7 @@ function Setup-PiCompanionPackages {
         }
         elseif ($package -eq "git:github.com/scowalt/pstack-claude" -and $outputText -match 'Repository not found|Authentication failed|could not read Username|terminal prompts disabled|Permission denied|403') {
             Write-Warning "Skipping private Pi package ${package}: no GitHub HTTPS access (configure gh auth or GH_TOKEN_SCOWALT with access to scowalt/pstack-claude)."
+            $script:PiUnreachablePackages += $package
         }
         else {
             Write-Warning "Failed to install Pi package ${package}: $outputText"
@@ -9396,6 +9410,7 @@ function Invoke-WindowsSetupTasks {
     $script:OpenCodeWingetConflict = $false
     $piOpenCodeGoReady = $false
     $script:PiProfileMutationsBlocked = $false
+    $script:PiUnreachablePackages = @()
     $mattPocockSetupFailed = $false
     $impeccableSetupFailed = $false
     $simpleEnglishSetupFailed = $false
@@ -9406,7 +9421,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 221 | Last changed: Retry the Impeccable installer once after a transient download error"
+    Write-Host "Version 222 | Last changed: Refresh Pi packages without failing on unreachable private pstack-claude"
 
     Assert-HeadlessUnsupported
 

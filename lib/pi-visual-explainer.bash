@@ -21,6 +21,9 @@ PI_VISUAL_EXPLAINER_JS
     esac
     if [[ "${_result}" == failed:dependency-recovery ]]; then
         print_warning 'Visual Explainer: failed:dependency-recovery. Inspect .setup-visual-explainer-dependencies in the active Pi profile; saved dependencies were not deleted or overwritten.' >&2
+    elif [[ "${_mode}" == refresh && "${_result}" == failed:native-command ]]; then
+        # shellcheck disable=SC2016
+        print_warning 'Pi package refresh: the native `pi update` command failed.' >&2
     else
         print_warning "Visual Explainer: ${_result}. Existing custom resources and diagrams were preserved; reconcile conflicts before retrying." >&2
     fi
