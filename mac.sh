@@ -10371,6 +10371,238 @@ setup_bb_machine() {
 }
 : 'END_BB_MACHINE_PREPARATION'
 
+setup_autorun_file() {
+    case "$1" in
+        setup-autorun) cat <<'SETUP_AUTORUN_RUNNER'
+#!/usr/bin/env bash
+# Runs the machine setup script when every agent server on this host is idle. Installed by mac.sh;
+# see docs/adr/0031-rerun-setup-on-macos-bb-hosts.md in scowalt/machine-setup-scripts.
+set -euo pipefail
+
+SETUP_URL="${SETUP_AUTORUN_URL:-https://scripts.scowalt.com/setup/mac.sh}"
+STATE_DIR="${SETUP_AUTORUN_STATE_DIR:-${HOME}/.local/state/setup-autorun}"
+MIN_INTERVAL_SECONDS=3600
+RUN_TIMEOUT_SECONDS="${SETUP_AUTORUN_TIMEOUT_SECONDS:-5400}"
+BUSY_STATUSES='["pending","starting","active","stopping"]'
+THREAD_LIMIT=1000000
+BB_MACHINES_DIR="${SETUP_AUTORUN_BB_MACHINES_DIR:-${HOME}/.bb-machines}"
+WONDERBASE_DB="${SETUP_AUTORUN_WONDERBASE_DB:-${T3CODE_HOME:-${HOME}/.t3}/userdata/statev2.sqlite}"
+WONDERBASE_BUSY_STATUSES='queued,preparing,starting,running,waiting'
+
+dry_run=0
+[[ "${1:-}" == "--dry-run" ]] && dry_run=1
+
+mkdir -p "${STATE_DIR}"
+exec 9>"${STATE_DIR}/lock"
+# macOS has no flock(1). Perl locks the open file that fd 9 holds, so the lock lasts as long as this shell.
+perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 1; flock($f, LOCK_EX | LOCK_NB) or exit 1' \
+    || { echo "skip: another setup-autorun holds the lock"; exit 0; }
+setup_lock="${XDG_RUNTIME_DIR:-${HOME}/.local/state}/machine-setup.lock.d"
+# A process-start mismatch means the PID was reused after a run that never released its lock.
+if owner=$(cat -- "${setup_lock}/pid" 2> /dev/null) && [[ "${owner}" =~ ^[0-9]+$ ]] && kill -0 "${owner}" 2> /dev/null \
+        && { ! owner_start=$(cat -- "${setup_lock}/process-start" 2> /dev/null) \
+            || [[ "$(LC_ALL=C TZ=UTC ps -p "${owner}" -o lstart= 2> /dev/null)" == "${owner_start}" ]]; }; then
+    echo "skip: another machine setup run is in progress"
+    exit 0
+fi
+
+script_file="${STATE_DIR}/mac.sh.next"
+if ! curl --fail --silent --show-error --location --max-time 60 -o "${script_file}" "${SETUP_URL}"; then
+    echo "skip: could not download ${SETUP_URL}"
+    exit 0
+fi
+if ! head -n 1 "${script_file}" | grep -q '^#!'; then
+    echo "skip: download is not a script"
+    exit 0
+fi
+hash=$(shasum -a 256 "${script_file}" | cut -d' ' -f1)
+
+bb_busy() {
+    bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" "$@" \
+        | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
+            'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'
+}
+
+checked=0
+if command -v bb > /dev/null; then
+    checked=1
+    # A host enrolled in another machine's bb server has no local server to ask.
+    # Ask each server it is enrolled in about the threads running on this host.
+    machines=()
+    for host_file in "${BB_MACHINES_DIR}"/*/host-id; do
+        [[ -e "${host_file}" ]] && machines+=("${host_file%/host-id}")
+    done
+    if (( ${#machines[@]} == 0 )); then
+        if ! busy=$(bb_busy); then
+            echo "skip: could not list bb threads"
+            exit 0
+        fi
+    else
+        if ! sudo -n true 2> /dev/null; then
+            echo "skip: passwordless sudo unavailable"
+            exit 0
+        fi
+        busy=0
+        for machine in "${machines[@]}"; do
+            # An unknown --host lists no threads, so confirm the server knows this host first.
+            if ! host_id=$(cat -- "${machine}/host-id" 2> /dev/null) || [[ -z "${host_id}" ]] \
+                    || ! BB_DATA_DIR="${machine}" bb machine show "${host_id}" --json > /dev/null 2>&1 \
+                    || ! count=$(BB_DATA_DIR="${machine}" bb_busy --host "${host_id}"); then
+                echo "skip: could not list bb threads from ${machine##*/}"
+                exit 0
+            fi
+            busy=$(( busy + count ))
+        done
+    fi
+    if [[ "${busy}" != 0 ]]; then
+        echo "skip: ${busy} bb thread(s) running"
+        exit 0
+    fi
+fi
+if [[ -e "${WONDERBASE_DB}" ]]; then
+    checked=1
+    if ! busy=$(python3 - "${WONDERBASE_DB}" "${WONDERBASE_BUSY_STATUSES}" <<'WONDERBASE_RUNS'
+import pathlib, sqlite3, sys
+statuses = sys.argv[2].split(",")
+db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+query = "SELECT count(*) FROM orchestration_v2_projection_runs WHERE status IN (%s)" % ",".join("?" * len(statuses))
+print(db.execute(query, statuses).fetchone()[0])
+WONDERBASE_RUNS
+    ); then
+        echo "skip: could not read Wonderbase runs"
+        exit 0
+    fi
+    if [[ "${busy}" != 0 ]]; then
+        echo "skip: ${busy} Wonderbase run(s) active"
+        exit 0
+    fi
+fi
+if (( ! checked )); then
+    echo "skip: found neither bb nor Wonderbase to check"
+    exit 0
+fi
+
+touch "${STATE_DIR}/seen-hashes"
+now=$(date +%s)
+last_run=$(cat "${STATE_DIR}/last-run" 2>/dev/null || echo 0)
+if grep -qx "${hash}" "${STATE_DIR}/seen-hashes"; then
+    if (( now - last_run < MIN_INTERVAL_SECONDS )); then
+        echo "skip: version ${hash:0:12} already ran and last run was $(( (now - last_run) / 60 ))m ago"
+        exit 0
+    fi
+    reason="hourly rerun"
+else
+    reason="new version"
+fi
+
+if (( dry_run )); then
+    echo "would run: ${reason} (${hash:0:12})"
+    exit 0
+fi
+
+# Record the attempt before running, so a failing or hanging run still waits its turn.
+[[ "${reason}" == "new version" ]] && echo "${hash}" >> "${STATE_DIR}/seen-hashes"
+echo "${now}" > "${STATE_DIR}/last-run"
+started=$(date '+%Y-%m-%dT%H:%M:%S%z')
+cp "${script_file}" "${STATE_DIR}/mac.sh.last"
+
+echo "run: ${reason} (${hash:0:12})"
+status=0
+# launchd has no run time limit. The alarm outlives exec and ends setup; when this job exits,
+# launchd ends the rest of its process group. SETUP_AUTORUN keeps setup from reloading this job.
+# Setup doesn't get fd 9, so a process it leaves behind can't hold this runner's lock.
+SETUP_AUTORUN=1 perl -e 'alarm shift; exec @ARGV or exit 127' "${RUN_TIMEOUT_SECONDS}" \
+    bash "${STATE_DIR}/mac.sh.last" 9>&- < /dev/null > "${STATE_DIR}/last-run.log" 2>&1 || status=$?
+printf '%s\t%s\t%s\t%s\n' "${started}" "${hash}" "${reason}" "${status}" >> "${STATE_DIR}/runs.tsv"
+(( status != 142 )) || echo "timeout: setup ran longer than ${RUN_TIMEOUT_SECONDS}s"
+echo "done: exit ${status}"
+exit "${status}"
+SETUP_AUTORUN_RUNNER
+            ;;
+        com.scowalt.setup-autorun.plist) cat <<SETUP_AUTORUN_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.scowalt.setup-autorun</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${HOME}/.local/bin/setup-autorun</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>${HOME}/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>ProcessType</key>
+    <string>Standard</string>
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>${HOME}/.local/state/setup-autorun/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>${HOME}/.local/state/setup-autorun/launchd.log</string>
+</dict>
+</plist>
+SETUP_AUTORUN_PLIST
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+install_setup_autorun() {
+    local _label=com.scowalt.setup-autorun _domain _target _mode _plist_changed=0 _plist_deferred=0 _attempt
+    local _plist="${HOME}/Library/LaunchAgents/com.scowalt.setup-autorun.plist"
+    _domain="gui/$(id -u)" || return 1
+    mkdir -p "${HOME}/.local/bin" "${HOME}/Library/LaunchAgents" "${HOME}/.local/state/setup-autorun" || return 1
+    for _target in "${HOME}/.local/bin/setup-autorun" "${_plist}"; do
+        _mode=644
+        [[ "${_target}" != */bin/* ]] || _mode=755
+        if ! setup_autorun_file "${_target##*/}" > "${_target}.setup-new"; then
+            rm -f -- "${_target}.setup-new"
+            return 1
+        fi
+        if cmp -s "${_target}.setup-new" "${_target}"; then
+            rm -f -- "${_target}.setup-new"
+        elif [[ "${_target}" == "${_plist}" && -e "${_plist}" && -n "${SETUP_AUTORUN:-}" ]]; then
+            rm -f -- "${_target}.setup-new"
+            _plist_deferred=1
+            continue
+        else
+            mv -f -- "${_target}.setup-new" "${_target}" || return 1
+            [[ "${_target}" != "${_plist}" ]] || _plist_changed=1
+        fi
+        chmod "${_mode}" "${_target}" || return 1
+    done
+    if [[ "${_plist_deferred}" -eq 1 ]]; then
+        print_error 'The idle-agent setup rerun changed and a run it started cannot reload it; run mac.sh by hand.'
+        return 1
+    fi
+    if ! launchctl print "${_domain}" > /dev/null 2>&1; then
+        print_warning 'No graphical login session; the idle-agent setup rerun starts at the next login.'
+        return 0
+    fi
+    if launchctl print "${_domain}/${_label}" > /dev/null 2>&1; then
+        if [[ "${_plist_changed}" -eq 0 ]]; then
+            print_debug 'Idle-agent setup rerun is already installed.'
+            return 0
+        fi
+        launchctl bootout "${_domain}/${_label}" || return 1
+        for _attempt in 1 2 3 4 5; do
+            launchctl bootstrap "${_domain}" "${_plist}" 2> /dev/null && break
+            [[ "${_attempt}" -lt 5 ]] || { print_error 'Could not reload the idle-agent setup rerun.'; return 1; }
+            sleep 1
+        done
+        print_success 'Updated the idle-agent setup rerun.'
+        return 0
+    fi
+    launchctl bootstrap "${_domain}" "${_plist}" || return 1
+    print_success 'Setup now reruns itself whenever no agent threads are running.'
+}
+
 run_setup_tasks() {
     local _setup_had_errors=0
     local _pi_go_ready=0
@@ -10379,7 +10611,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 347 | Last changed: Install the Vicinae launcher on headed Macs${NC}"
+    echo -e "${GRAY}Version 348 | Last changed: Rerun setup on headless macOS bb hosts when no agent threads are running${NC}"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10530,6 +10762,10 @@ HELPER_EOF
     if setup_has_agent_ide bb; then
         setup_bb_machine mac || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
         refresh_bb_plugins ready || _setup_had_errors=1
+        if [[ "${HEADLESS:-}" == "1" ]] && ! install_setup_autorun; then
+            print_error 'Could not install the idle-agent setup rerun.'
+            _setup_had_errors=1
+        fi
     fi
     install_claude_code || _setup_had_errors=1
     install_ntn_cli || _setup_had_errors=1

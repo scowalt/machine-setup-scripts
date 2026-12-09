@@ -18,4 +18,4 @@ An enrolled host also skips when `sudo -n true` fails. Without passwordless sudo
 
 - A host that both runs its own bb server and is enrolled in another one would have its local threads go unchecked. No host is set up that way.
 - The idle check counts only agent threads. It doesn't notice a person using the desktop. A run can overwrite dotfile edits that haven't been committed and upgrade packages while a person is logged in, as it already does on the server host.
-- macOS hosts that run bb threads (`mac.sh`) still have no rerun.
+- macOS hosts that run bb threads (`mac.sh`) still have no rerun. [ADR 0031](0031-rerun-setup-on-macos-bb-hosts.md) adds one.
