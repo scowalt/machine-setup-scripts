@@ -243,6 +243,7 @@ apt_output=$(SETUP_SCRIPT="${repo_root}/ubuntu.sh" SOURCE_WITHOUT_MAIN="${source
         dpkg() { return 0; }
         # The extracted OpenCode contract exercises ownership separately.
         opencode_apt_upgrade_safe() { return 0; }
+        wait_for_network_connectivity() { return 0; }
         apt-mark() { [[ "$1" == "showhold" ]] && return 0; }
         sudo() {
             printf "%s\n" "$*" >> "${CALL_LOG}"

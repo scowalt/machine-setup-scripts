@@ -658,28 +658,39 @@ apt_kept_back_packages() {
     '
 }
 
-wait_for_network_resolution() {
+wait_for_network_connectivity() {
     local _host="github.com"
+    local _url="https://${_host}"
     local _timeout=60
     local _interval=2
     local _elapsed=0
+    local _start="${SECONDS}"
+    local _wall_elapsed=0
 
-    command -v getent > /dev/null 2>&1 || return 0
-    if getent ahosts "${_host}" > /dev/null 2>&1; then
+    command -v curl > /dev/null 2>&1 || return 0
+    if curl --head --silent --output /dev/null --max-time 5 "${_url}" > /dev/null 2>&1; then
         return 0
     fi
 
-    print_message "Waiting for network name resolution after package upgrade..."
+    print_message "Waiting for network connectivity after package upgrade..."
     while [[ "${_elapsed}" -lt "${_timeout}" ]]; do
         sleep "${_interval}"
         _elapsed=$((_elapsed + _interval))
-        if getent ahosts "${_host}" > /dev/null 2>&1; then
-            print_success "Network name resolution restored after ${_elapsed}s."
+        _wall_elapsed=$((SECONDS - _start))
+        if [[ "${_wall_elapsed}" -gt "${_elapsed}" ]]; then
+            _elapsed="${_wall_elapsed}"
+        fi
+        if curl --head --silent --output /dev/null --max-time 5 "${_url}" > /dev/null 2>&1; then
+            print_success "Network connectivity restored after ${_elapsed}s."
             return 0
+        fi
+        _wall_elapsed=$((SECONDS - _start))
+        if [[ "${_wall_elapsed}" -gt "${_elapsed}" ]]; then
+            _elapsed="${_wall_elapsed}"
         fi
     done
 
-    print_warning "Network name resolution for ${_host} did not recover within ${_timeout}s; continuing."
+    print_warning "Network connectivity to ${_host} did not recover within ${_timeout}s; continuing."
     return 0
 }
 
@@ -727,7 +738,7 @@ update_dependencies() {
         print_warning "Package upgrade completed, but autoremove failed."
         return 1
     fi
-    wait_for_network_resolution
+    wait_for_network_connectivity
 
     _kept_back=$(apt_kept_back_packages <<< "${_upgrade_output}")
     if [[ -n "${_kept_back}" ]]; then
@@ -11546,7 +11557,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 384 | Last changed: Setup log watcher check no longer calls Doppler"
+    echo -e "${GRAY}Version 385 | Last changed: Wait for github.com HTTPS connectivity after apt upgrade"
 
     if ! acquire_setup_lock; then
         return 1
