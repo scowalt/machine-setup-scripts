@@ -178,6 +178,31 @@ MOCK_PI
     fi
     [[ ! -s "${unreachable_log}" ]] || fail "${file}: a public package failure was recorded as unreachable"
 
+    : > "${command_log}"
+    printf '%s\n' 'git:github.com/scowalt/pstack-claude' > "${package_state}"
+    mkdir -p "${test_root}/overlay-home/.agents/overlays/work"
+    printf '%s\n' 'git:git.example.com/owner/pstack-claude' > "${test_root}/overlay-home/.agents/overlays/work/pstack-package.txt"
+    SETUP_SCRIPT="${repo_root}/${file}" \
+        HOME="${test_root}/overlay-home" \
+        PATH="${mock_bin}:${PATH}" \
+        PI_MOCK_PACKAGE_STATE="${package_state}" \
+        PI_MOCK_COMMAND_LOG="${command_log}" \
+        bash -c '
+            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            print_message() { :; }
+            print_success() { :; }
+            print_warning() { :; }
+            setup_pi_companion_packages > /dev/null
+        ' || fail "${file}: overlay pstack-package.txt failed setup_pi_companion_packages"
+
+    grep -Fxq 'remove git:github.com/scowalt/pstack-claude' "${command_log}" || \
+        fail "${file}: overlay pstack-package.txt did not remove default git:github.com/scowalt/pstack-claude"
+    grep -Fxq 'git:git.example.com/owner/pstack-claude' "${package_state}" || \
+        fail "${file}: overlay pstack-package.txt did not install override package"
+    if grep -Fxq 'git:github.com/scowalt/pstack-claude' "${package_state}"; then
+        fail "${file}: overlay pstack-package.txt left default git:github.com/scowalt/pstack-claude installed"
+    fi
+
     rm -rf "${test_root}"
 done
 

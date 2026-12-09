@@ -6839,12 +6839,27 @@ try {
         const real = file => fs.realpathSync(path.resolve(checkout, file));
         if (identityLines.length !== 3 || real(identityLines[0]) !== real(checkout) ||
             real(identityLines[1]) !== real(dotGit) || real(identityLines[2]) !== real(dotGit)) throw new Error('unexpected repository identity');
-        const npmOutput = new Map([
-            ['nicobailon/visual-explainer', ['plugins/visual-explainer/node_modules/']],
-            ['scowalt/pstack-claude', ['plugins/pstack/skills/poteto-mode/scripts/node_modules/']],
-            ['scowalt/skills', []],
-            ['scowalt/pi-claude-bridge', []],
-        ]).get(parsed.host === 'github.com' ? parsed.repoPath : '');
+        let overlayPstack = null;
+        const overlayRoot = path.join(process.env.HOME || require('os').homedir(), '.agents', 'overlays');
+        if (fs.existsSync(overlayRoot)) {
+            for (const entry of fs.readdirSync(overlayRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+                if (!entry.isDirectory()) continue;
+                const pstackFile = path.join(overlayRoot, entry.name, 'pstack-package.txt');
+                if (!fs.existsSync(pstackFile)) continue;
+                for (const line of fs.readFileSync(pstackFile, 'utf8').split(/\r?\n/)) {
+                    const trimmed = line.trim();
+                    if (trimmed) overlayPstack = parseGit(trimmed);
+                }
+            }
+        }
+        const npmOutput = (overlayPstack && parsed.host === overlayPstack.host && parsed.repoPath === overlayPstack.repoPath)
+            ? ['plugins/pstack/skills/poteto-mode/scripts/node_modules/']
+            : new Map([
+                ['nicobailon/visual-explainer', ['plugins/visual-explainer/node_modules/']],
+                ['scowalt/pstack-claude', ['plugins/pstack/skills/poteto-mode/scripts/node_modules/']],
+                ['scowalt/skills', []],
+                ['scowalt/pi-claude-bridge', []],
+            ]).get(parsed.host === 'github.com' ? parsed.repoPath : '');
         const allowed = npmOutput ? [' M package-lock.json', ...['node_modules/', 'package-lock.json', ...npmOutput].flatMap(entry => ['?? ' + entry, '!! ' + entry])] : [];
         const status = inspect(['status', '--porcelain=v1', '-z', npmOutput ? '--untracked-files=normal' : '--untracked-files=all', '--ignored=matching']);
         if (status.error || status.status !== 0 || status.signal || status.stdout.length > 1024 * 1024) throw new Error('unverified checkout');
@@ -7928,14 +7943,28 @@ setup_pi_visual_explainer() {
 : 'END_GENERATED_PI_VISUAL_EXPLAINER'
 setup_pi_companion_packages() {
     local _had_failure=0
+    local _pstack_package="git:github.com/scowalt/pstack-claude"
+    local _pstack_overlay=""
+    local _pstack_line=""
+    for _pstack_overlay in "${HOME}/.agents/overlays"/*/pstack-package.txt; do
+        [[ -f "${_pstack_overlay}" ]] || continue
+        while IFS= read -r _pstack_line || [[ -n "${_pstack_line}" ]]; do
+            _pstack_line="${_pstack_line#"${_pstack_line%%[![:space:]]*}"}"
+            _pstack_line="${_pstack_line%"${_pstack_line##*[![:space:]]}"}"
+            [[ -n "${_pstack_line}" ]] && _pstack_package="${_pstack_line}"
+        done < "${_pstack_overlay}"
+    done
     local -a _legacy_packages=(
         "npm:pi-ask-user"
         "git:github.com/michael-denyer/pstack-claude"
     )
+    if [[ "${_pstack_package}" != "git:github.com/scowalt/pstack-claude" ]]; then
+        _legacy_packages+=("git:github.com/scowalt/pstack-claude")
+    fi
     local _legacy_package=""
     local -a _packages=(
         "npm:pi-web-access"
-        "git:github.com/scowalt/pstack-claude"
+        "${_pstack_package}"
         "git:github.com/scowalt/skills"
         "git:github.com/janestreet/agent_skills"
     )
