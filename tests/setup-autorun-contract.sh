@@ -302,10 +302,34 @@ cp "${tmp}/bin/curl" "${tmp}/nobb/curl"
 wonderbase_db() {
     rm -f -- "${tmp}/wonderbase.sqlite"
     python3 - "${tmp}/wonderbase.sqlite" "$@" <<'PY'
-import sqlite3, sys
+import json, sqlite3, sys
+# Each argument is thread:status[:request]. A request is a runtime request on the run's turn:
+# ask (a live question), ask-by-message, refresh (auth_refresh), answered, or held (queueHeld).
 db = sqlite3.connect(sys.argv[1])
-db.execute("CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
-db.executemany("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?)", enumerate(sys.argv[2:]))
+db.executescript("""
+CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_attempt_id TEXT);
+CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_turn_id TEXT, kind TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL);
+""")
+requests = {
+    "ask": ("user_input", "pending", "live"),
+    "ask-by-message": ("user_input", "pending", "message"),
+    "refresh": ("auth_refresh", "pending", "live"),
+    "answered": ("user_input", "resolved", "live"),
+}
+for n, spec in enumerate(sys.argv[2:]):
+    thread, status, *extra = spec.split(":")
+    request = extra[0] if extra else None
+    run, attempt, turn = f"run{n}", f"attempt{n}", f"turn{n}"
+    db.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)",
+               (run, thread, status, json.dumps({"queueHeld": request == "held"})))
+    db.execute("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?)", (attempt, thread, run))
+    db.execute("INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?)", (turn, thread, attempt))
+    if request in requests:
+        kind, state, capability = requests[request]
+        db.execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, ?, ?, ?, ?)",
+                   (f"request{n}", thread, turn, kind, state, json.dumps({"responseCapability": {"type": capability}})))
 db.commit()
 PY
 }
@@ -365,14 +389,22 @@ check_runner() {
     [[ "${out}" == 'would run: new version'* ]] || fail 'an idle enrolled host with a known host id runs'
     [[ ! -e "${tmp}/ran" && ! -s "${state}/seen-hashes" ]] || fail 'enrolled-host checks record nothing'
 
-    wonderbase_db running waiting queued completed failed interrupted cancelled
+    wonderbase_db a:running b:waiting c:queued d:completed e:failed f:interrupted g:cancelled
     out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
     [[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'active Wonderbase runs skip'
     out=$(WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
     [[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'Wonderbase is checked when bb is idle'
-    wonderbase_db completed failed
+    wonderbase_db a:completed b:failed
     out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
     [[ "${out}" == 'would run: new version'* ]] || fail 'idle Wonderbase lets the run go ahead without bb'
+    wonderbase_db a:completed a:running:ask a:queued b:waiting:ask c:queued:held
+    out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
+    [[ "${out}" == 'would run: new version'* ]] \
+        || fail 'runs waiting on a question, runs queued behind them and held runs do not block setup'
+    wonderbase_db a:running:ask b:running:ask-by-message c:running:refresh d:running:answered e:running e:queued f:queued
+    out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 5 Wonderbase run(s) active' ]] \
+        || fail 'a run past its question, an app-answered request, a queued run that can start and working runs skip'
     out=$(BB_THREADS='[{"status":"active"}]' WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
     [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'busy bb skips when Wonderbase is idle'
     printf 'not a database' > "${tmp}/wonderbase.sqlite"
