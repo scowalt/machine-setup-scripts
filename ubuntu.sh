@@ -11411,6 +11411,7 @@ STATE_DIR="${SETUP_AUTORUN_STATE_DIR:-${HOME}/.local/state/setup-autorun}"
 MIN_INTERVAL_SECONDS=3600
 BUSY_STATUSES='["pending","starting","active","stopping"]'
 THREAD_LIMIT=1000000
+BB_MACHINES_DIR="${SETUP_AUTORUN_BB_MACHINES_DIR:-${HOME}/.bb-machines}"
 WONDERBASE_DB="${SETUP_AUTORUN_WONDERBASE_DB:-${T3CODE_HOME:-${HOME}/.t3}/userdata/statev2.sqlite}"
 WONDERBASE_BUSY_STATUSES='queued,preparing,starting,running,waiting'
 
@@ -11437,14 +11438,42 @@ if ! head -n 1 "${script_file}" | grep -q '^#!'; then
 fi
 hash=$(sha256sum "${script_file}" | cut -d' ' -f1)
 
+bb_busy() {
+    bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" "$@" \
+        | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
+            'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'
+}
+
 checked=0
 if command -v bb > /dev/null; then
     checked=1
-    if ! busy=$(bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" \
-            | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
-                'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'); then
-        echo "skip: could not list bb threads"
-        exit 0
+    # A host enrolled in another machine's bb server has no local server to ask.
+    # Ask each server it is enrolled in about the threads running on this host.
+    machines=()
+    for host_file in "${BB_MACHINES_DIR}"/*/host-id; do
+        [[ -e "${host_file}" ]] && machines+=("${host_file%/host-id}")
+    done
+    if (( ${#machines[@]} == 0 )); then
+        if ! busy=$(bb_busy); then
+            echo "skip: could not list bb threads"
+            exit 0
+        fi
+    else
+        if ! sudo -n true 2> /dev/null; then
+            echo "skip: passwordless sudo unavailable"
+            exit 0
+        fi
+        busy=0
+        for machine in "${machines[@]}"; do
+            # An unknown --host lists no threads, so confirm the server knows this host first.
+            if ! host_id=$(cat -- "${machine}/host-id" 2> /dev/null) || [[ -z "${host_id}" ]] \
+                    || ! BB_DATA_DIR="${machine}" bb machine show "${host_id}" --json > /dev/null 2>&1 \
+                    || ! count=$(BB_DATA_DIR="${machine}" bb_busy --host "${host_id}"); then
+                echo "skip: could not list bb threads from ${machine##*/}"
+                exit 0
+            fi
+            busy=$(( busy + count ))
+        done
     fi
     if [[ "${busy}" != 0 ]]; then
         echo "skip: ${busy} bb thread(s) running"
@@ -11586,7 +11615,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 385 | Last changed: Wait for github.com HTTPS connectivity after apt upgrade"
+    echo -e "${GRAY}Version 386 | Last changed: Rerun setup on headless bb hosts enrolled in another server"
 
     if ! acquire_setup_lock; then
         return 1
@@ -11736,8 +11765,9 @@ HELPER_EOF
     install_ntn_cli
     install_vicinae || _setup_had_errors=1
     : 'BEGIN_BB_SERVER_CALLER'
-    if [[ "${HEADLESS:-}" == "1" ]] && setup_has_agent_ide wonderbase &&
-        ! { setup_has_agent_ide bb && [[ "${_bb_selection_status}" -eq 0 ]]; } && ! install_setup_autorun; then
+    if [[ "${HEADLESS:-}" == "1" ]] && ! { setup_has_agent_ide bb && [[ "${_bb_selection_status}" -eq 0 ]]; } &&
+        { setup_has_agent_ide wonderbase || { setup_has_agent_ide bb && [[ "${_bb_selection_status}" -eq 1 ]]; }; } &&
+        ! install_setup_autorun; then
         print_error 'Could not install the idle-agent setup rerun.'
         _setup_had_errors=1
     fi
