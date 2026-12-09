@@ -11403,7 +11403,7 @@ setup_autorun_file() {
         setup-autorun) cat <<'SETUP_AUTORUN_RUNNER'
 #!/usr/bin/env bash
 # Runs the machine setup script when every agent server on this host is idle. Installed by ubuntu.sh;
-# see docs/adr/0029-rerun-setup-when-agent-servers-are-idle.md in scowalt/machine-setup-scripts.
+# see docs/adr/0029-rerun-setup-when-agent-servers-are-idle.md and 0032 in scowalt/machine-setup-scripts.
 set -euo pipefail
 
 SETUP_URL="${SETUP_AUTORUN_URL:-https://scripts.scowalt.com/setup/ubuntu.sh}"
@@ -11413,7 +11413,6 @@ BUSY_STATUSES='["pending","starting","active","stopping"]'
 THREAD_LIMIT=1000000
 BB_MACHINES_DIR="${SETUP_AUTORUN_BB_MACHINES_DIR:-${HOME}/.bb-machines}"
 WONDERBASE_DB="${SETUP_AUTORUN_WONDERBASE_DB:-${T3CODE_HOME:-${HOME}/.t3}/userdata/statev2.sqlite}"
-WONDERBASE_BUSY_STATUSES='queued,preparing,starting,running,waiting'
 
 dry_run=0
 [[ "${1:-}" == "--dry-run" ]] && dry_run=1
@@ -11482,12 +11481,30 @@ if command -v bb > /dev/null; then
 fi
 if [[ -e "${WONDERBASE_DB}" ]]; then
     checked=1
-    if ! busy=$(python3 - "${WONDERBASE_DB}" "${WONDERBASE_BUSY_STATUSES}" <<'WONDERBASE_RUNS'
+    # Wonderbase keeps a run "running" while it waits on a question to the user, so a run with a
+    # pending live question counts as waiting, not working. A queued run counts only when it can
+    # start: nobody holds it and no other run on its thread is active.
+    if ! busy=$(python3 - "${WONDERBASE_DB}" <<'WONDERBASE_RUNS'
 import pathlib, sqlite3, sys
-statuses = sys.argv[2].split(",")
 db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-query = "SELECT count(*) FROM orchestration_v2_projection_runs WHERE status IN (%s)" % ",".join("?" * len(statuses))
-print(db.execute(query, statuses).fetchone()[0])
+print(db.execute("""
+WITH active AS (
+    SELECT run_id, thread_id FROM orchestration_v2_projection_runs
+    WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+), asking AS (
+    SELECT attempt.run_id FROM orchestration_v2_projection_runtime_requests request
+    JOIN orchestration_v2_projection_provider_turns turn ON turn.provider_turn_id = request.provider_turn_id
+    JOIN orchestration_v2_projection_run_attempts attempt ON attempt.attempt_id = turn.run_attempt_id
+    WHERE request.status = 'pending'
+        AND request.kind NOT IN ('auth_refresh', 'dynamic_tool_call')
+        AND json_extract(request.payload_json, '$.responseCapability.type') IS NOT 'message'
+)
+SELECT (SELECT count(*) FROM active WHERE run_id NOT IN (SELECT run_id FROM asking))
+    + (SELECT count(*) FROM orchestration_v2_projection_runs
+        WHERE status = 'queued'
+            AND json_extract(payload_json, '$.queueHeld') IS NOT 1
+            AND thread_id NOT IN (SELECT thread_id FROM active))
+""").fetchone()[0])
 WONDERBASE_RUNS
     ); then
         echo "skip: could not read Wonderbase runs"
@@ -11615,7 +11632,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 386 | Last changed: Rerun setup on headless bb hosts enrolled in another server"
+    echo -e "${GRAY}Version 387 | Last changed: Rerun setup while Wonderbase threads wait on a question"
 
     if ! acquire_setup_lock; then
         return 1
