@@ -178,7 +178,7 @@ job=$(plist_value Label; plist_value ProgramArguments; plist_value StartInterval
 [[ "${job}" == "com.scowalt.setup-autorun"$'\n'"['${mac_runner}']"$'\n600\n'"${mac_home}/.local/state/setup-autorun/launchd.log" ]] \
     || fail 'job runs the runner every ten minutes and logs to the state directory'
 job_path=$(plist_value EnvironmentVariables PATH)
-[[ ":${job_path}:" == *:/opt/homebrew/bin:* ]] || fail 'job PATH finds gh, jq and bb'
+[[ ":${job_path}:" == *":${mac_home}/.local/bin:"* && ":${job_path}:" == *:/opt/homebrew/bin:* ]] || fail 'job PATH finds bb, gh and jq'
 grep -q 'https://scripts.scowalt.com/setup/mac.sh' "${mac_runner}" || fail 'macOS runner downloads mac.sh'
 
 out=$("${tmp}/mac-install")
@@ -196,15 +196,24 @@ grep -q 'bb thread list' "${mac_runner}" && [[ "${mode}" == 755 && "${calls}" !=
     || fail 'a stale macOS runner is replaced without reloading the job'
 
 printf 'stale\n' > "${mac_plist}"
-out=$(SETUP_AUTORUN=1 "${tmp}/mac-install")
+status=0
+out=$(SETUP_AUTORUN=1 "${tmp}/mac-install") || status=$?
 calls=$(mac_calls)
-[[ "$(<"${mac_plist}")" == stale && "${calls}" != *boot* && "${out}" == *'run mac.sh by hand'* ]] \
-    || fail 'a run started by the job leaves the job definition for a manual run'
+[[ "${status}" -ne 0 && "$(<"${mac_plist}")" == stale && "${calls}" != *boot* && "${out}" == *'run mac.sh by hand'* ]] \
+    || fail 'a run started by the job reports a job definition it cannot reload'
 "${tmp}/mac-install" > /dev/null
 calls=$(mac_calls)
 job=$(plist_value Label)
 [[ "${job}" == com.scowalt.setup-autorun && "${calls}" == *"bootout ${mac_job}"*"bootstrap gui/${uid} ${mac_plist}"* ]] \
     || fail 'a manual run reloads a changed job definition'
+
+printf 'stale\n' > "${mac_plist}"
+status=0
+out=$(LAUNCHCTL_FAIL_ON=bootstrap "${tmp}/mac-install") || status=$?
+attempts=$(grep -c '^bootstrap' "${tmp}/launchctl.log")
+[[ "${status}" -ne 0 && "${attempts}" == 5 && "${out}" == *'Could not reload'* ]] || fail 'a reload retries bootstrap, then reports failure'
+"${tmp}/mac-install" > /dev/null
+[[ -e "${tmp}/loaded" ]] || fail 'a failed reload loads the job on the next run'
 
 rm -f -- "${tmp}/loaded"
 status=0
@@ -424,7 +433,25 @@ mkdir "${tmp}/runtime/machine-setup.lock.d"
 printf '%s\n' "${dead}" > "${tmp}/runtime/machine-setup.lock.d/pid"
 out=$("${tmp}/autorun" --dry-run)
 [[ "${out}" == 'skip: version '* ]] || fail 'a lock left by a setup run that ended does not block the macOS rerun'
+printf '%s\n' "$$" > "${tmp}/runtime/machine-setup.lock.d/pid"
+LC_ALL=C TZ=UTC ps -p "$$" -o lstart= > "${tmp}/runtime/machine-setup.lock.d/process-start"
+out=$("${tmp}/autorun" --dry-run)
+[[ "${out}" == 'skip: another machine setup run is in progress' ]] || fail 'a running setup with a matching start time blocks the macOS rerun'
+printf 'Thu Jan  1 00:00:00 1970\n' > "${tmp}/runtime/machine-setup.lock.d/process-start"
+out=$("${tmp}/autorun" --dry-run)
+[[ "${out}" == 'skip: version '* ]] || fail 'a lock whose PID was reused does not block the macOS rerun'
 rm -rf -- "${tmp}/runtime/machine-setup.lock.d" "${state}" "${tmp}/ran"
+cat > "${tmp}/setup-orphan.sh" <<'MOCK'
+#!/bin/sh
+sleep 30 &
+echo "$!" > "${SETUP_AUTORUN_TEST_ROOT}/orphan"
+MOCK
+CURL_BODY="${tmp}/setup-orphan.sh" "${tmp}/autorun" > /dev/null
+out=$(CURL_BODY="${tmp}/setup-orphan.sh" "${tmp}/autorun" --dry-run)
+orphan=$(<"${tmp}/orphan")
+kill "${orphan}"
+[[ "${out}" == 'skip: version '* ]] || fail 'a process that setup leaves behind does not hold the runner lock'
+rm -rf -- "${state}"
 cat > "${tmp}/setup-env.sh" <<'MOCK'
 #!/bin/sh
 echo "setup output SETUP_AUTORUN=${SETUP_AUTORUN:-}"
@@ -439,7 +466,7 @@ MOCK
 status=0
 SECONDS=0
 out=$(CURL_BODY="${tmp}/setup-hang.sh" SETUP_AUTORUN_TIMEOUT_SECONDS=1 "${tmp}/autorun" 2> /dev/null) || status=$?
-[[ "${status}" == 142 && "${SECONDS}" -lt 20 && "${out}" == *'timeout: setup ran longer than 0m'*'done: exit 142' ]] \
+[[ "${status}" == 142 && "${SECONDS}" -lt 20 && "${out}" == *'timeout: setup ran longer than 1s'*'done: exit 142' ]] \
     || fail 'a macOS setup run that hangs is stopped'
 recorded=$(tail -n 1 "${state}/runs.tsv" | cut -f3,4)
 [[ "${recorded}" == $'new version\t142' ]] || fail 'a stopped run is recorded'

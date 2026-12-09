@@ -10382,7 +10382,7 @@ set -euo pipefail
 SETUP_URL="${SETUP_AUTORUN_URL:-https://scripts.scowalt.com/setup/mac.sh}"
 STATE_DIR="${SETUP_AUTORUN_STATE_DIR:-${HOME}/.local/state/setup-autorun}"
 MIN_INTERVAL_SECONDS=3600
-RUN_TIMEOUT_SECONDS="${SETUP_AUTORUN_TIMEOUT_SECONDS:-2700}"
+RUN_TIMEOUT_SECONDS="${SETUP_AUTORUN_TIMEOUT_SECONDS:-5400}"
 BUSY_STATUSES='["pending","starting","active","stopping"]'
 THREAD_LIMIT=1000000
 BB_MACHINES_DIR="${SETUP_AUTORUN_BB_MACHINES_DIR:-${HOME}/.bb-machines}"
@@ -10398,7 +10398,10 @@ exec 9>"${STATE_DIR}/lock"
 perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 1; flock($f, LOCK_EX | LOCK_NB) or exit 1' \
     || { echo "skip: another setup-autorun holds the lock"; exit 0; }
 setup_lock="${XDG_RUNTIME_DIR:-${HOME}/.local/state}/machine-setup.lock.d"
-if owner=$(cat -- "${setup_lock}/pid" 2> /dev/null) && [[ "${owner}" =~ ^[0-9]+$ ]] && kill -0 "${owner}" 2> /dev/null; then
+# A process-start mismatch means the PID was reused after a run that never released its lock.
+if owner=$(cat -- "${setup_lock}/pid" 2> /dev/null) && [[ "${owner}" =~ ^[0-9]+$ ]] && kill -0 "${owner}" 2> /dev/null \
+        && { ! owner_start=$(cat -- "${setup_lock}/process-start" 2> /dev/null) \
+            || [[ "$(LC_ALL=C TZ=UTC ps -p "${owner}" -o lstart= 2> /dev/null)" == "${owner_start}" ]]; }; then
     echo "skip: another machine setup run is in progress"
     exit 0
 fi
@@ -10507,10 +10510,11 @@ echo "run: ${reason} (${hash:0:12})"
 status=0
 # launchd has no run time limit. The alarm outlives exec and ends setup; when this job exits,
 # launchd ends the rest of its process group. SETUP_AUTORUN keeps setup from reloading this job.
+# Setup doesn't get fd 9, so a process it leaves behind can't hold this runner's lock.
 SETUP_AUTORUN=1 perl -e 'alarm shift; exec @ARGV or exit 127' "${RUN_TIMEOUT_SECONDS}" \
-    bash "${STATE_DIR}/mac.sh.last" < /dev/null > "${STATE_DIR}/last-run.log" 2>&1 || status=$?
+    bash "${STATE_DIR}/mac.sh.last" 9>&- < /dev/null > "${STATE_DIR}/last-run.log" 2>&1 || status=$?
 printf '%s\t%s\t%s\t%s\n' "${started}" "${hash}" "${reason}" "${status}" >> "${STATE_DIR}/runs.tsv"
-(( status != 142 )) || echo "timeout: setup ran longer than $(( RUN_TIMEOUT_SECONDS / 60 ))m"
+(( status != 142 )) || echo "timeout: setup ran longer than ${RUN_TIMEOUT_SECONDS}s"
 echo "done: exit ${status}"
 exit "${status}"
 SETUP_AUTORUN_RUNNER
@@ -10534,9 +10538,7 @@ SETUP_AUTORUN_RUNNER
     <key>StartInterval</key>
     <integer>600</integer>
     <key>ProcessType</key>
-    <string>Background</string>
-    <key>LowPriorityIO</key>
-    <true/>
+    <string>Standard</string>
     <key>Nice</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
@@ -10552,7 +10554,7 @@ SETUP_AUTORUN_PLIST
 }
 
 install_setup_autorun() {
-    local _label=com.scowalt.setup-autorun _domain _target _mode _plist_changed=0
+    local _label=com.scowalt.setup-autorun _domain _target _mode _plist_changed=0 _plist_deferred=0 _attempt
     local _plist="${HOME}/Library/LaunchAgents/com.scowalt.setup-autorun.plist"
     _domain="gui/$(id -u)" || return 1
     mkdir -p "${HOME}/.local/bin" "${HOME}/Library/LaunchAgents" "${HOME}/.local/state/setup-autorun" || return 1
@@ -10567,7 +10569,7 @@ install_setup_autorun() {
             rm -f -- "${_target}.setup-new"
         elif [[ "${_target}" == "${_plist}" && -e "${_plist}" && -n "${SETUP_AUTORUN:-}" ]]; then
             rm -f -- "${_target}.setup-new"
-            print_warning 'The idle-agent setup rerun changed; run mac.sh by hand to load it.'
+            _plist_deferred=1
             continue
         else
             mv -f -- "${_target}.setup-new" "${_target}" || return 1
@@ -10575,6 +10577,10 @@ install_setup_autorun() {
         fi
         chmod "${_mode}" "${_target}" || return 1
     done
+    if [[ "${_plist_deferred}" -eq 1 ]]; then
+        print_error 'The idle-agent setup rerun changed and a run it started cannot reload it; run mac.sh by hand.'
+        return 1
+    fi
     if ! launchctl print "${_domain}" > /dev/null 2>&1; then
         print_warning 'No graphical login session; the idle-agent setup rerun starts at the next login.'
         return 0
@@ -10585,7 +10591,11 @@ install_setup_autorun() {
             return 0
         fi
         launchctl bootout "${_domain}/${_label}" || return 1
-        launchctl bootstrap "${_domain}" "${_plist}" || return 1
+        for _attempt in 1 2 3 4 5; do
+            launchctl bootstrap "${_domain}" "${_plist}" 2> /dev/null && break
+            [[ "${_attempt}" -lt 5 ]] || { print_error 'Could not reload the idle-agent setup rerun.'; return 1; }
+            sleep 1
+        done
         print_success 'Updated the idle-agent setup rerun.'
         return 0
     fi
