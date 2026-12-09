@@ -107,6 +107,8 @@ out=$(INSTALL_STATUS=1 "${tmp}/caller" 1)
 [[ "${out}" == *'Could not install the idle-agent setup rerun.'*MACHINE*ERRORS=1* ]] || fail 'bb host install failure is aggregated'
 out=$(HEADLESS=0 "${tmp}/caller" 1)
 [[ "${out}" != *INSTALL* && "${out}" == *MACHINE* ]] || fail 'a bb host without HEADLESS=1 skips the rerun'
+out=$(AGENT_IDE=other "${tmp}/caller" 1)
+[[ "${out}" != *INSTALL* ]] || fail 'a host with no agent IDE to check skips the rerun'
 out=$("${tmp}/caller" 2)
 [[ "${out}" != *INSTALL* ]] || fail 'an invalid BB_SERVER skips the rerun'
 out=$(HEADLESS=0 "${tmp}/caller" 0)
@@ -134,6 +136,10 @@ MOCK
 cat > "${tmp}/bin/bb" <<'MOCK'
 #!/bin/sh
 [ "${BB_STATUS:-0}" = 0 ] || exit 1
+if [ "$1" = machine ]; then
+    [ "$2" = show ] && grep -qx "$3" "${BB_DATA_DIR}/known-hosts" 2> /dev/null
+    exit
+fi
 limit=200
 host=
 while [ "$#" -gt 0 ]; do
@@ -147,6 +153,10 @@ else
 fi
 printf '%s\n' "${threads}" | jq -c --argjson n "${limit}" --arg host "${host}" \
     '[.[] | select($host == "" or .environmentHostId == $host)] | .[:$n]'
+MOCK
+cat > "${tmp}/bin/sudo" <<'MOCK'
+#!/bin/sh
+[ "$*" = '-n true' ] && [ "${SUDO_STATUS:-0}" = 0 ]
 MOCK
 cat > "${tmp}/setup-v1.sh" <<'MOCK'
 #!/bin/sh
@@ -167,7 +177,7 @@ CURL_BODY="${CURL_BODY:-${root}/setup-v1.sh}" BB_THREADS="${BB_THREADS:-${idle}}
     SETUP_AUTORUN_WONDERBASE_DB="${WONDERBASE_DB:-${root}/no-wonderbase.sqlite}" \
     XDG_RUNTIME_DIR="${root}/runtime" SETUP_AUTORUN_STATE_DIR="${root}/state" PATH="${AUTORUN_PATH:-${root}/bin:${PATH}}" "${root}/home/.local/bin/setup-autorun" "$@"
 MOCK
-chmod +x "${tmp}/bin/curl" "${tmp}/bin/bb" "${tmp}/autorun"
+chmod +x "${tmp}/bin/curl" "${tmp}/bin/bb" "${tmp}/bin/sudo" "${tmp}/autorun"
 state="${tmp}/state"
 runs() { [[ ! -f "${tmp}/ran" ]] || wc -l < "${tmp}/ran"; }
 
@@ -184,6 +194,8 @@ mkdir -p "${machines}/server-a" "${machines}/server-b"
 printf 'host_me\n' > "${machines}/server-a/host-id"
 printf 'host_me\n' > "${machines}/server-b/host-id"
 printf '[]\n' > "${machines}/server-b/threads.json"
+printf 'host_me\n' > "${machines}/server-a/known-hosts"
+printf 'host_me\n' > "${machines}/server-b/known-hosts"
 local_busy='[{"status":"active"}]'
 printf '[{"status":"active","environmentHostId":"host_other"},{"status":"idle","environmentHostId":"host_me"}]\n' > "${machines}/server-a/threads.json"
 out=$(BB_MACHINES="${machines}" BB_THREADS="${local_busy}" "${tmp}/autorun" --dry-run)
@@ -198,6 +210,24 @@ printf '[]\n' > "${machines}/server-a/threads.json"
 : > "${machines}/server-b/host-id"
 out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
 [[ "${out}" == 'skip: could not list bb threads from server-b' ]] || fail 'an empty host id skips'
+printf 'host_me\n' > "${machines}/server-b/host-id"
+printf 'host_old\n' > "${machines}/server-a/host-id"
+out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+[[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a host id the server does not know skips'
+printf 'host_me\r\n' > "${machines}/server-a/host-id"
+out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+[[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a malformed host id skips'
+printf 'host_me\n' > "${machines}/server-a/host-id"
+chmod 000 "${machines}/server-a/host-id"
+if ! cat "${machines}/server-a/host-id" > /dev/null 2>&1; then
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'an unreadable host id skips'
+fi
+chmod 644 "${machines}/server-a/host-id"
+out=$(BB_MACHINES="${machines}" SUDO_STATUS=1 "${tmp}/autorun")
+[[ "${out}" == 'skip: passwordless sudo unavailable' ]] || fail 'an enrolled host without passwordless sudo skips'
+out=$(BB_MACHINES="${machines}" "${tmp}/autorun" --dry-run)
+[[ "${out}" == 'would run: new version'* ]] || fail 'an idle enrolled host with a known host id runs'
 [[ ! -e "${tmp}/ran" && ! -s "${state}/seen-hashes" ]] || fail 'enrolled-host checks record nothing'
 
 mkdir -p "${tmp}/nobb"

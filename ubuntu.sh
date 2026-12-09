@@ -11459,10 +11459,16 @@ if command -v bb > /dev/null; then
             exit 0
         fi
     else
+        if ! sudo -n true 2> /dev/null; then
+            echo "skip: passwordless sudo unavailable"
+            exit 0
+        fi
         busy=0
         for machine in "${machines[@]}"; do
-            host_id=$(<"${machine}/host-id")
-            if [[ -z "${host_id}" ]] || ! count=$(BB_DATA_DIR="${machine}" bb_busy --host "${host_id}"); then
+            # An unknown --host lists no threads, so confirm the server knows this host first.
+            if ! host_id=$(cat -- "${machine}/host-id" 2> /dev/null) || [[ -z "${host_id}" ]] \
+                    || ! BB_DATA_DIR="${machine}" bb machine show "${host_id}" --json > /dev/null 2>&1 \
+                    || ! count=$(BB_DATA_DIR="${machine}" bb_busy --host "${host_id}"); then
                 echo "skip: could not list bb threads from ${machine##*/}"
                 exit 0
             fi

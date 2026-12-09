@@ -10,11 +10,12 @@ Such a host has `bb` on PATH but no local server, so `bb thread list` fails and 
 
 The bb host daemon keeps one data directory per enrolled server in `~/.bb-machines/<server>/`, with that server's URL in `config.json` and this host's ID in `host-id`. When any such directory exists, the runner asks each server about this host only: `BB_DATA_DIR=<dir> bb thread list --host <host-id>`. It no longer asks a local server. Threads that run on other hosts don't hold up this host's run, because setup here doesn't restart the bb server or the host daemon. It only replaces the agent CLIs and dotfiles that this host's threads use.
 
-If a server can't be reached or a `host-id` is empty, the check skips without recording an attempt, as in ADR 0027.
+`bb thread list --host` returns an empty list for a host ID the server doesn't know, which would look idle. So the runner first confirms the ID with `bb machine show <host-id>`. If a server can't be reached, or a `host-id` is unreadable, empty or unknown, the check skips without recording an attempt, as in ADR 0027.
+
+An enrolled host also skips when `sudo -n true` fails. Without passwordless sudo, every run would fail its sudo steps, and the setup log watcher would open a diagnostic thread each hour. The server host and Wonderbase hosts keep their ADR 0027 behaviour.
 
 ## Consequences
 
 - A host that both runs its own bb server and is enrolled in another one would have its local threads go unchecked. No host is set up that way.
 - The idle check counts only agent threads. It doesn't notice a person using the desktop. A run can overwrite dotfile edits that haven't been committed and upgrade packages while a person is logged in, as it already does on the server host.
-- Unattended runs need passwordless sudo, as in ADR 0027. Without it, sudo steps fail every hour and the setup log watcher opens a diagnostic thread for each failed run.
 - macOS hosts that run bb threads (`mac.sh`) still have no rerun.
