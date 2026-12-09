@@ -753,12 +753,12 @@ winner_files=("${lock_root}"/winner.*)
 trap - EXIT
 cleanup_lock_test
 
-wait_ref_body=$(sed -n '/^wait_for_network_resolution()/,/^}/p' ubuntu.sh)
-[[ -n "${wait_ref_body}" ]] || fail 'ubuntu.sh: missing wait_for_network_resolution helper'
+wait_ref_body=$(sed -n '/^wait_for_network_connectivity()/,/^}/p' ubuntu.sh)
+[[ -n "${wait_ref_body}" ]] || fail 'ubuntu.sh: missing wait_for_network_connectivity helper'
 
 for file in "${linux_apt_scripts[@]}"; do
-    wait_body=$(sed -n '/^wait_for_network_resolution()/,/^}/p' "${file}")
-    [[ "${wait_body}" == "${wait_ref_body}" ]] || fail "${file}: wait_for_network_resolution differs from ubuntu.sh"
+    wait_body=$(sed -n '/^wait_for_network_connectivity()/,/^}/p' "${file}")
+    [[ "${wait_body}" == "${wait_ref_body}" ]] || fail "${file}: wait_for_network_connectivity differs from ubuntu.sh"
 
     upgrade_fn='update_dependencies'
     if [[ "${file}" == 'wsl.sh' ]]; then
@@ -778,15 +778,27 @@ for file in "${linux_apt_scripts[@]}"; do
             sudo() { return 0; }
             sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
             getent() {
-                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
+                printf "140.82.114.4 STREAM github.com\n"
+                return 0
+            }
+            curl() {
+                printf "%s\n" "$*" >> "${NET_ROOT}/curl.log"
                 return 0
             }
             "${UPGRADE_FN}"
-        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when DNS was already working"
-    [[ -f "${net_test_root}/getent.log" ]] || fail "${file}: ${upgrade_fn} did not probe DNS after apt upgrade"
-    [[ ! -e "${net_test_root}/sleep.log" ]] || fail "${file}: ${upgrade_fn} slept even though DNS worked immediately"
-    if grep -q 'Waiting for network name resolution' <<< "${immediate_output}"; then
-        fail "${file}: ${upgrade_fn} logged a wait message when DNS worked immediately"
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when github.com was already reachable"
+    [[ -f "${net_test_root}/curl.log" ]] || fail "${file}: ${upgrade_fn} did not probe HTTPS connectivity after apt upgrade"
+    immediate_probes=$(wc -l < "${net_test_root}/curl.log")
+    [[ "${immediate_probes}" -eq 1 ]] || fail "${file}: expected 1 HTTPS probe when immediately reachable, got ${immediate_probes}"
+    grep -q -- '--head' "${net_test_root}/curl.log" || fail "${file}: HTTPS probe did not use --head"
+    grep -q -- '--max-time 5' "${net_test_root}/curl.log" || fail "${file}: HTTPS probe did not bound each attempt with --max-time 5"
+    grep -q -- 'https://github.com' "${net_test_root}/curl.log" || fail "${file}: HTTPS probe did not target https://github.com"
+    if grep -Eq '(^| )(--fail|-f)( |$)' "${net_test_root}/curl.log"; then
+        fail "${file}: HTTPS probe passed --fail/-f instead of accepting any HTTP response"
+    fi
+    [[ ! -e "${net_test_root}/sleep.log" ]] || fail "${file}: ${upgrade_fn} slept even though github.com was reachable immediately"
+    if grep -q 'Waiting for network connectivity' <<< "${immediate_output}"; then
+        fail "${file}: ${upgrade_fn} logged a wait message when github.com was reachable immediately"
     fi
     rm -rf "${net_test_root}"
 
@@ -803,23 +815,28 @@ for file in "${linux_apt_scripts[@]}"; do
             sudo() { return 0; }
             sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
             getent() {
-                local count=0
-                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
-                count=$(wc -l < "${NET_ROOT}/getent.log")
-                if [[ "${count}" -lt 4 ]]; then
-                    return 2
-                fi
                 printf "140.82.114.4 STREAM github.com\n"
                 return 0
             }
+            curl() {
+                local count=0
+                printf "%s\n" "$*" >> "${NET_ROOT}/curl.log"
+                count=$(wc -l < "${NET_ROOT}/curl.log")
+                if [[ "${count}" -lt 4 ]]; then
+                    return 7
+                fi
+                return 0
+            }
             "${UPGRADE_FN}"
-        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when DNS recovered after transient outage"
-    recover_probes=$(wc -l < "${net_test_root}/getent.log")
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed when DNS resolved but HTTPS recovered after transient connect failures"
+    recover_probes=$(wc -l < "${net_test_root}/curl.log")
     recover_sleeps=$(wc -l < "${net_test_root}/sleep.log")
-    [[ "${recover_probes}" -eq 4 ]] || fail "${file}: expected 4 DNS probes during recovery, got ${recover_probes}"
+    [[ "${recover_probes}" -eq 4 ]] || fail "${file}: expected 4 HTTPS probes during recovery, got ${recover_probes}"
     [[ "${recover_sleeps}" -eq 3 ]] || fail "${file}: expected 3 sleeps during recovery, got ${recover_sleeps}"
-    grep -q 'Network name resolution restored' <<< "${recover_output}" \
-        || fail "${file}: ${upgrade_fn} did not report restored DNS after waiting"
+    grep -q 'Waiting for network connectivity after package upgrade' <<< "${recover_output}" \
+        || fail "${file}: ${upgrade_fn} did not log waiting for network connectivity"
+    grep -q 'Network connectivity restored' <<< "${recover_output}" \
+        || fail "${file}: ${upgrade_fn} did not report restored connectivity after waiting"
     rm -rf "${net_test_root}"
 
     net_test_root=$(mktemp -d)
@@ -835,16 +852,20 @@ for file in "${linux_apt_scripts[@]}"; do
             sudo() { return 0; }
             sleep() { printf "%s\n" "$*" >> "${NET_ROOT}/sleep.log"; }
             getent() {
-                printf "%s\n" "$*" >> "${NET_ROOT}/getent.log"
-                return 2
+                printf "140.82.114.4 STREAM github.com\n"
+                return 0
+            }
+            curl() {
+                printf "%s\n" "$*" >> "${NET_ROOT}/curl.log"
+                return 7
             }
             "${UPGRADE_FN}"
-        ' 2>&1) || fail "${file}: ${upgrade_fn} failed setup on DNS wait timeout instead of warning and continuing"
+        ' 2>&1) || fail "${file}: ${upgrade_fn} failed setup on connectivity wait timeout instead of warning and continuing"
     timeout_sleeps=$(wc -l < "${net_test_root}/sleep.log")
     [[ "${timeout_sleeps}" -ge 1 && "${timeout_sleeps}" -le 60 ]] \
-        || fail "${file}: unexpected sleep count ${timeout_sleeps} during bounded DNS timeout"
+        || fail "${file}: unexpected sleep count ${timeout_sleeps} during bounded connectivity timeout"
     grep -q 'did not recover within 60s; continuing' <<< "${timeout_output}" \
-        || fail "${file}: ${upgrade_fn} did not warn on DNS wait timeout"
+        || fail "${file}: ${upgrade_fn} did not warn on connectivity wait timeout"
     rm -rf "${net_test_root}"
 done
 
