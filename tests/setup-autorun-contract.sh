@@ -15,6 +15,13 @@ end = source.index('    if ! prepare_pi_profile_permissions; then', start)
 caller = 'bb_caller() {\n' + source[start:end] + '}\n'
 validate_function(caller)
 root.joinpath('caller.sh').write_text(caller)
+mac = pathlib.Path('mac.sh').read_text()
+root.joinpath('mac-helpers.sh').write_text(definitions(mac))
+start = mac.index('    if setup_has_agent_ide bb; then\n        setup_bb_machine mac')
+end = mac.index('    install_claude_code || _setup_had_errors=1', start)
+caller = 'mac_bb_caller() {\n' + mac[start:end] + '}\n'
+validate_function(caller)
+root.joinpath('mac-caller.sh').write_text(caller)
 PY
 fail() { printf 'setup-autorun contract: %s\n' "$1" >&2; exit 1; }
 export SETUP_AUTORUN_TEST_ROOT="${tmp}"
@@ -127,6 +134,108 @@ installs=$(grep -c INSTALL <<< "${out}")
 [[ "${installs}" == 1 && "${out}" == *INSTALL*MACHINE* ]] || fail 'Wonderbase installs the rerun once on a bb machine-preparation host'
 unset HEADLESS
 
+mac_home="${tmp}/mac-home"
+mac_runner="${mac_home}/.local/bin/setup-autorun"
+mac_plist="${mac_home}/Library/LaunchAgents/com.scowalt.setup-autorun.plist"
+uid=$(id -u)
+mac_job="gui/${uid}/com.scowalt.setup-autorun"
+mkdir -p "${tmp}/mac-bin" "${mac_home}"
+cat > "${tmp}/mac-bin/launchctl" <<'MOCK'
+#!/bin/sh
+root="${SETUP_AUTORUN_TEST_ROOT}"
+printf '%s\n' "$*" >> "${root}/launchctl.log"
+case "$*" in *"${LAUNCHCTL_FAIL_ON:-no such command}"*) exit 1 ;; esac
+case "$1" in
+    print) case "$2" in */*/*) [ -e "${root}/loaded" ] ;; *) [ -z "${LAUNCHCTL_NO_GUI:-}" ] ;; esac ;;
+    bootstrap) : > "${root}/loaded" ;;
+    bootout) rm -f -- "${root}/loaded" ;;
+esac
+MOCK
+cat > "${tmp}/mac-install" <<'MOCK'
+#!/usr/bin/env bash
+: > "${SETUP_AUTORUN_TEST_ROOT}/launchctl.log"
+HOME="${SETUP_AUTORUN_TEST_ROOT}/mac-home" PATH="${SETUP_AUTORUN_TEST_ROOT}/mac-bin:${PATH}" \
+    bash -c 'source "$1"; install_setup_autorun' _ "${SETUP_AUTORUN_TEST_ROOT}/mac-helpers.sh"
+MOCK
+chmod +x "${tmp}/mac-bin/launchctl" "${tmp}/mac-install"
+plist_value() {
+    python3 -c 'import plistlib, sys; value = plistlib.load(open(sys.argv[1], "rb"))
+for key in sys.argv[2:]: value = value[key]
+print(value)' "${mac_plist}" "$@"
+}
+mac_calls() { cat "${tmp}/launchctl.log"; }
+
+out=$(LAUNCHCTL_NO_GUI=1 "${tmp}/mac-install")
+[[ "${out}" == *'starts at the next login'* && -e "${mac_plist}" && ! -e "${tmp}/loaded" ]] || fail 'macOS without a login session writes the job and waits for login'
+rm -f -- "${mac_plist}"
+"${tmp}/mac-install" > /dev/null
+modes=$(stat -c %a "${mac_runner}" "${mac_plist}")
+[[ "${modes}" == $'755\n644' ]] || fail 'macOS first install modes'
+[[ -d "${mac_home}/.local/state/setup-autorun" ]] || fail 'macOS log directory exists before launchd opens the log'
+calls=$(mac_calls)
+[[ "${calls}" == "print gui/${uid}"$'\n'"print ${mac_job}"$'\n'"bootstrap gui/${uid} ${mac_plist}" ]] || fail 'macOS first install loads the job'
+job=$(plist_value Label; plist_value ProgramArguments; plist_value StartInterval; plist_value StandardOutPath)
+[[ "${job}" == "com.scowalt.setup-autorun"$'\n'"['${mac_runner}']"$'\n600\n'"${mac_home}/.local/state/setup-autorun/launchd.log" ]] \
+    || fail 'job runs the runner every ten minutes and logs to the state directory'
+job_path=$(plist_value EnvironmentVariables PATH)
+[[ ":${job_path}:" == *:/opt/homebrew/bin:* ]] || fail 'job PATH finds gh, jq and bb'
+grep -q 'https://scripts.scowalt.com/setup/mac.sh' "${mac_runner}" || fail 'macOS runner downloads mac.sh'
+
+out=$("${tmp}/mac-install")
+calls=$(mac_calls)
+[[ "${out}" == *'already installed'* && "${calls}" != *boot* ]] || fail 'unchanged macOS rerun loads nothing'
+leftovers=$(find "${mac_home}" -name '*.setup-new')
+[[ -z "${leftovers}" ]] || fail 'macOS temporary files are removed'
+
+printf '#!/bin/sh\necho stale\n' > "${mac_runner}"
+chmod 775 "${mac_runner}"
+"${tmp}/mac-install" > /dev/null
+calls=$(mac_calls)
+mode=$(stat -c %a "${mac_runner}")
+grep -q 'bb thread list' "${mac_runner}" && [[ "${mode}" == 755 && "${calls}" != *boot* ]] \
+    || fail 'a stale macOS runner is replaced without reloading the job'
+
+printf 'stale\n' > "${mac_plist}"
+out=$(SETUP_AUTORUN=1 "${tmp}/mac-install")
+calls=$(mac_calls)
+[[ "$(<"${mac_plist}")" == stale && "${calls}" != *boot* && "${out}" == *'run mac.sh by hand'* ]] \
+    || fail 'a run started by the job leaves the job definition for a manual run'
+"${tmp}/mac-install" > /dev/null
+calls=$(mac_calls)
+job=$(plist_value Label)
+[[ "${job}" == com.scowalt.setup-autorun && "${calls}" == *"bootout ${mac_job}"*"bootstrap gui/${uid} ${mac_plist}"* ]] \
+    || fail 'a manual run reloads a changed job definition'
+
+rm -f -- "${tmp}/loaded"
+status=0
+LAUNCHCTL_FAIL_ON=bootstrap "${tmp}/mac-install" > /dev/null 2>&1 || status=$?
+[[ "${status}" -ne 0 ]] || fail 'a failed bootstrap is reported'
+"${tmp}/mac-install" > /dev/null
+[[ -e "${tmp}/loaded" ]] || fail 'a failed bootstrap is retried on the next run'
+
+cat > "${tmp}/mac-caller" <<'MOCK'
+#!/usr/bin/env bash
+print_error() { printf 'ERROR: %s\n' "$1"; }
+setup_has_agent_ide() { [[ ",${AGENT_IDE:-bb}," == *",$1,"* ]]; }
+setup_bb_machine() { echo MACHINE; }
+refresh_bb_plugins() { echo REFRESH; }
+install_setup_autorun() { echo INSTALL; return "${INSTALL_STATUS:-0}"; }
+source "${SETUP_AUTORUN_TEST_ROOT}/mac-caller.sh"
+_setup_had_errors=0
+mac_bb_caller
+echo "ERRORS=${_setup_had_errors}"
+MOCK
+chmod +x "${tmp}/mac-caller"
+out=$(HEADLESS=1 "${tmp}/mac-caller")
+[[ "${out}" == *MACHINE*REFRESH*INSTALL*ERRORS=0* ]] || fail 'a headless macOS bb host installs the rerun'
+out=$(HEADLESS=1 INSTALL_STATUS=1 "${tmp}/mac-caller")
+[[ "${out}" == *'Could not install the idle-agent setup rerun.'*ERRORS=1* ]] || fail 'macOS install failure is aggregated'
+for headless in '' 0 true; do
+    out=$(HEADLESS="${headless}" "${tmp}/mac-caller")
+    [[ "${out}" == *MACHINE* && "${out}" != *INSTALL* ]] || fail "HEADLESS='${headless}' skips the macOS rerun"
+done
+out=$(HEADLESS=1 AGENT_IDE=wonderbase "${tmp}/mac-caller")
+[[ "${out}" != *INSTALL* ]] || fail 'a macOS host without bb skips the rerun'
 cat > "${tmp}/bin/curl" <<'MOCK'
 #!/bin/sh
 [ "${CURL_STATUS:-0}" = 0 ] || exit 22
@@ -175,61 +284,10 @@ idle='[{"status":"idle"},{"status":"error"}]'
 CURL_BODY="${CURL_BODY:-${root}/setup-v1.sh}" BB_THREADS="${BB_THREADS:-${idle}}" \
     SETUP_AUTORUN_BB_MACHINES_DIR="${BB_MACHINES:-${root}/no-bb-machines}" \
     SETUP_AUTORUN_WONDERBASE_DB="${WONDERBASE_DB:-${root}/no-wonderbase.sqlite}" \
-    XDG_RUNTIME_DIR="${root}/runtime" SETUP_AUTORUN_STATE_DIR="${root}/state" PATH="${AUTORUN_PATH:-${root}/bin:${PATH}}" "${root}/home/.local/bin/setup-autorun" "$@"
+    XDG_RUNTIME_DIR="${root}/runtime" SETUP_AUTORUN_STATE_DIR="${root}/state" PATH="${AUTORUN_PATH:-${root}/bin:${PATH}}" "${AUTORUN_RUNNER}" "$@"
 MOCK
 chmod +x "${tmp}/bin/curl" "${tmp}/bin/bb" "${tmp}/bin/sudo" "${tmp}/autorun"
 state="${tmp}/state"
-runs() { [[ ! -f "${tmp}/ran" ]] || wc -l < "${tmp}/ran"; }
-
-out=$(BB_THREADS='[{"status":"active"},{"status":"pending"},{"status":"idle"}]' "${tmp}/autorun")
-[[ "${out}" == 'skip: 2 bb thread(s) running' ]] || fail 'busy threads skip'
-many=$(jq -nc '[range(250) | {status: "idle"}] + [{status: "active"}]')
-out=$(BB_THREADS="${many}" "${tmp}/autorun")
-[[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'a busy thread past the first 200 skips'
-out=$(BB_STATUS=1 "${tmp}/autorun" 2> /dev/null)
-[[ "${out}" == 'skip: could not list bb threads' ]] || fail 'bb failure skips'
-
-machines="${tmp}/bb-machines"
-mkdir -p "${machines}/server-a" "${machines}/server-b"
-printf 'host_me\n' > "${machines}/server-a/host-id"
-printf 'host_me\n' > "${machines}/server-b/host-id"
-printf '[]\n' > "${machines}/server-b/threads.json"
-printf 'host_me\n' > "${machines}/server-a/known-hosts"
-printf 'host_me\n' > "${machines}/server-b/known-hosts"
-local_busy='[{"status":"active"}]'
-printf '[{"status":"active","environmentHostId":"host_other"},{"status":"idle","environmentHostId":"host_me"}]\n' > "${machines}/server-a/threads.json"
-out=$(BB_MACHINES="${machines}" BB_THREADS="${local_busy}" "${tmp}/autorun" --dry-run)
-[[ "${out}" == 'would run: new version'* ]] || fail 'an enrolled host ignores threads on other hosts and has no local server to ask'
-printf '[{"status":"stopping","environmentHostId":"host_me"}]\n' > "${machines}/server-a/threads.json"
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
-[[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'a thread on this host in any enrolled server skips'
-rm -- "${machines}/server-a/threads.json"
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun" 2> /dev/null)
-[[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'an unreachable enrolled server skips'
-printf '[]\n' > "${machines}/server-a/threads.json"
-: > "${machines}/server-b/host-id"
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
-[[ "${out}" == 'skip: could not list bb threads from server-b' ]] || fail 'an empty host id skips'
-printf 'host_me\n' > "${machines}/server-b/host-id"
-printf 'host_old\n' > "${machines}/server-a/host-id"
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
-[[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a host id the server does not know skips'
-printf 'host_me\r\n' > "${machines}/server-a/host-id"
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
-[[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a malformed host id skips'
-printf 'host_me\n' > "${machines}/server-a/host-id"
-chmod 000 "${machines}/server-a/host-id"
-if ! cat "${machines}/server-a/host-id" > /dev/null 2>&1; then
-    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
-    [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'an unreadable host id skips'
-fi
-chmod 644 "${machines}/server-a/host-id"
-out=$(BB_MACHINES="${machines}" SUDO_STATUS=1 "${tmp}/autorun")
-[[ "${out}" == 'skip: passwordless sudo unavailable' ]] || fail 'an enrolled host without passwordless sudo skips'
-out=$(BB_MACHINES="${machines}" "${tmp}/autorun" --dry-run)
-[[ "${out}" == 'would run: new version'* ]] || fail 'an idle enrolled host with a known host id runs'
-[[ ! -e "${tmp}/ran" && ! -s "${state}/seen-hashes" ]] || fail 'enrolled-host checks record nothing'
-
 mkdir -p "${tmp}/nobb"
 cp "${tmp}/bin/curl" "${tmp}/nobb/curl"
 wonderbase_db() {
@@ -243,57 +301,147 @@ db.commit()
 PY
 }
 nobb="${tmp}/nobb:/usr/bin:/bin"
-wonderbase_db running waiting queued completed failed interrupted cancelled
-out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
-[[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'active Wonderbase runs skip'
-out=$(WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
-[[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'Wonderbase is checked when bb is idle'
-wonderbase_db completed failed
-out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
-[[ "${out}" == 'would run: new version'* ]] || fail 'idle Wonderbase lets the run go ahead without bb'
-out=$(BB_THREADS='[{"status":"active"}]' WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
-[[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'busy bb skips when Wonderbase is idle'
-printf 'not a database' > "${tmp}/wonderbase.sqlite"
-out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" 2> /dev/null)
-[[ "${out}" == 'skip: could not read Wonderbase runs' ]] || fail 'unreadable Wonderbase state skips'
-out=$(AUTORUN_PATH="${nobb}" "${tmp}/autorun")
-[[ "${out}" == 'skip: found neither bb nor Wonderbase to check' ]] || fail 'a host with no agent server to check skips'
-out=$(CURL_STATUS=1 "${tmp}/autorun")
-[[ "${out}" == 'skip: could not download'* ]] || fail 'download failure skips'
-out=$(CURL_BODY="${tmp}/html" "${tmp}/autorun")
-[[ "${out}" == 'skip: download is not a script' ]] || fail 'non-script skips'
+check_runner() {
+    local platform=$1 out status count recorded now many machines local_busy
+    export AUTORUN_RUNNER=$2
+    rm -rf -- "${state}" "${tmp}/ran" "${tmp}/runtime" "${tmp}/bb-machines"
+    runs() { [[ ! -f "${tmp}/ran" ]] || wc -l < "${tmp}/ran"; }
+
+    out=$(BB_THREADS='[{"status":"active"},{"status":"pending"},{"status":"idle"}]' "${tmp}/autorun")
+    [[ "${out}" == 'skip: 2 bb thread(s) running' ]] || fail 'busy threads skip'
+    many=$(jq -nc '[range(250) | {status: "idle"}] + [{status: "active"}]')
+    out=$(BB_THREADS="${many}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'a busy thread past the first 200 skips'
+    out=$(BB_STATUS=1 "${tmp}/autorun" 2> /dev/null)
+    [[ "${out}" == 'skip: could not list bb threads' ]] || fail 'bb failure skips'
+
+    machines="${tmp}/bb-machines"
+    mkdir -p "${machines}/server-a" "${machines}/server-b"
+    printf 'host_me\n' > "${machines}/server-a/host-id"
+    printf 'host_me\n' > "${machines}/server-b/host-id"
+    printf '[]\n' > "${machines}/server-b/threads.json"
+    printf 'host_me\n' > "${machines}/server-a/known-hosts"
+    printf 'host_me\n' > "${machines}/server-b/known-hosts"
+    local_busy='[{"status":"active"}]'
+    printf '[{"status":"active","environmentHostId":"host_other"},{"status":"idle","environmentHostId":"host_me"}]\n' > "${machines}/server-a/threads.json"
+    out=$(BB_MACHINES="${machines}" BB_THREADS="${local_busy}" "${tmp}/autorun" --dry-run)
+    [[ "${out}" == 'would run: new version'* ]] || fail 'an enrolled host ignores threads on other hosts and has no local server to ask'
+    printf '[{"status":"stopping","environmentHostId":"host_me"}]\n' > "${machines}/server-a/threads.json"
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'a thread on this host in any enrolled server skips'
+    rm -- "${machines}/server-a/threads.json"
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun" 2> /dev/null)
+    [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'an unreachable enrolled server skips'
+    printf '[]\n' > "${machines}/server-a/threads.json"
+    : > "${machines}/server-b/host-id"
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not list bb threads from server-b' ]] || fail 'an empty host id skips'
+    printf 'host_me\n' > "${machines}/server-b/host-id"
+    printf 'host_old\n' > "${machines}/server-a/host-id"
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a host id the server does not know skips'
+    printf 'host_me\r\n' > "${machines}/server-a/host-id"
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'a malformed host id skips'
+    printf 'host_me\n' > "${machines}/server-a/host-id"
+    chmod 000 "${machines}/server-a/host-id"
+    if ! cat "${machines}/server-a/host-id" > /dev/null 2>&1; then
+        out=$(BB_MACHINES="${machines}" "${tmp}/autorun")
+        [[ "${out}" == 'skip: could not list bb threads from server-a' ]] || fail 'an unreadable host id skips'
+    fi
+    chmod 644 "${machines}/server-a/host-id"
+    out=$(BB_MACHINES="${machines}" SUDO_STATUS=1 "${tmp}/autorun")
+    [[ "${out}" == 'skip: passwordless sudo unavailable' ]] || fail 'an enrolled host without passwordless sudo skips'
+    out=$(BB_MACHINES="${machines}" "${tmp}/autorun" --dry-run)
+    [[ "${out}" == 'would run: new version'* ]] || fail 'an idle enrolled host with a known host id runs'
+    [[ ! -e "${tmp}/ran" && ! -s "${state}/seen-hashes" ]] || fail 'enrolled-host checks record nothing'
+
+    wonderbase_db running waiting queued completed failed interrupted cancelled
+    out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'active Wonderbase runs skip'
+    out=$(WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 3 Wonderbase run(s) active' ]] || fail 'Wonderbase is checked when bb is idle'
+    wonderbase_db completed failed
+    out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
+    [[ "${out}" == 'would run: new version'* ]] || fail 'idle Wonderbase lets the run go ahead without bb'
+    out=$(BB_THREADS='[{"status":"active"}]' WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail 'busy bb skips when Wonderbase is idle'
+    printf 'not a database' > "${tmp}/wonderbase.sqlite"
+    out=$(AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" 2> /dev/null)
+    [[ "${out}" == 'skip: could not read Wonderbase runs' ]] || fail 'unreadable Wonderbase state skips'
+    out=$(AUTORUN_PATH="${nobb}" "${tmp}/autorun")
+    [[ "${out}" == 'skip: found neither bb nor Wonderbase to check' ]] || fail 'a host with no agent server to check skips'
+    out=$(CURL_STATUS=1 "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not download'* ]] || fail 'download failure skips'
+    out=$(CURL_BODY="${tmp}/html" "${tmp}/autorun")
+    [[ "${out}" == 'skip: download is not a script' ]] || fail 'non-script skips'
+    out=$("${tmp}/autorun" --dry-run)
+    [[ "${out}" == 'would run: new version'* ]] || fail 'dry run reports a new version'
+    [[ ! -e "${tmp}/ran" ]] || fail 'nothing ran before an idle real check'
+    mkdir -p "${tmp}/runtime"
+    if [[ "${platform}" == ubuntu ]]; then
+        exec 8> "${tmp}/runtime/machine-setup.lock"
+        flock -n 8
+        out=$("${tmp}/autorun")
+        exec 8>&-
+    else
+        mkdir "${tmp}/runtime/machine-setup.lock.d"
+        printf '%s\n' "$$" > "${tmp}/runtime/machine-setup.lock.d/pid"
+        out=$("${tmp}/autorun")
+        rm -rf -- "${tmp}/runtime/machine-setup.lock.d"
+    fi
+    [[ "${out}" == 'skip: another machine setup run is in progress' && ! -s "${state}/seen-hashes" ]] || fail 'a running setup is not interrupted or recorded'
+
+    status=0
+    out=$(SETUP_FIXTURE_STATUS=3 "${tmp}/autorun") || status=$?
+    count=$(runs)
+    [[ "${status}" == 3 && "${out}" == *'run: new version'*'done: exit 3'* && "${count}" == 1 ]] || fail 'idle new version runs and returns its status'
+    recorded=$(cut -f3,4 "${state}/runs.tsv")
+    [[ "${recorded}" == $'new version\t3' ]] || fail 'run is recorded'
+    out=$("${tmp}/autorun")
+    count=$(runs)
+    [[ "${out}" == 'skip: version '*' already ran and last run was 0m ago' && "${count}" == 1 ]] || fail 'same version waits an hour'
+    out=$(CURL_BODY="${tmp}/setup-v2.sh" "${tmp}/autorun")
+    count=$(runs)
+    [[ "${out}" == *'run: new version'* && "${count}" == 2 ]] || fail 'new version runs at once'
+    now=$(date +%s)
+    echo $(( now - 3601 )) > "${state}/last-run"
+    out=$("${tmp}/autorun")
+    count=$(runs)
+    [[ "${out}" == *'run: hourly rerun'* && "${count}" == 3 ]] || fail 'hourly rerun after an hour'
+
+    exec 9> "${state}/lock"
+    flock -n 9
+    out=$("${tmp}/autorun")
+    exec 9>&-
+    [[ "${out}" == 'skip: another setup-autorun holds the lock' ]] || fail 'lock prevents overlap'
+}
+check_runner ubuntu "${runner}"
+check_runner mac "${mac_runner}"
+
+dead=$(bash -c 'echo $$')
+mkdir "${tmp}/runtime/machine-setup.lock.d"
+printf '%s\n' "${dead}" > "${tmp}/runtime/machine-setup.lock.d/pid"
 out=$("${tmp}/autorun" --dry-run)
-[[ "${out}" == 'would run: new version'* ]] || fail 'dry run reports a new version'
-[[ ! -e "${tmp}/ran" ]] || fail 'nothing ran before an idle real check'
-mkdir -p "${tmp}/runtime"
-exec 8> "${tmp}/runtime/machine-setup.lock"
-flock -n 8
-out=$("${tmp}/autorun")
-exec 8>&-
-[[ "${out}" == 'skip: another machine setup run is in progress' && ! -s "${state}/seen-hashes" ]] || fail 'a running setup is not interrupted or recorded'
-
+[[ "${out}" == 'skip: version '* ]] || fail 'a lock left by a setup run that ended does not block the macOS rerun'
+rm -rf -- "${tmp}/runtime/machine-setup.lock.d" "${state}" "${tmp}/ran"
+cat > "${tmp}/setup-env.sh" <<'MOCK'
+#!/bin/sh
+echo "setup output SETUP_AUTORUN=${SETUP_AUTORUN:-}"
+MOCK
+out=$(CURL_BODY="${tmp}/setup-env.sh" "${tmp}/autorun")
+[[ "${out}" != *'setup output'* && "$(<"${state}/last-run.log")" == 'setup output SETUP_AUTORUN=1' ]] \
+    || fail 'the macOS rerun tells setup it started from the job and keeps its output out of the launchd log'
+cat > "${tmp}/setup-hang.sh" <<'MOCK'
+#!/bin/sh
+exec sleep 30
+MOCK
 status=0
-out=$(SETUP_FIXTURE_STATUS=3 "${tmp}/autorun") || status=$?
-count=$(runs)
-[[ "${status}" == 3 && "${out}" == *'run: new version'*'done: exit 3'* && "${count}" == 1 ]] || fail 'idle new version runs and returns its status'
-recorded=$(cut -f3,4 "${state}/runs.tsv")
-[[ "${recorded}" == $'new version\t3' ]] || fail 'run is recorded'
-out=$("${tmp}/autorun")
-count=$(runs)
-[[ "${out}" == 'skip: version '*' already ran and last run was 0m ago' && "${count}" == 1 ]] || fail 'same version waits an hour'
-out=$(CURL_BODY="${tmp}/setup-v2.sh" "${tmp}/autorun")
-count=$(runs)
-[[ "${out}" == *'run: new version'* && "${count}" == 2 ]] || fail 'new version runs at once'
-now=$(date +%s)
-echo $(( now - 3601 )) > "${state}/last-run"
-out=$("${tmp}/autorun")
-count=$(runs)
-[[ "${out}" == *'run: hourly rerun'* && "${count}" == 3 ]] || fail 'hourly rerun after an hour'
-
-exec 9> "${state}/lock"
-flock -n 9
-out=$("${tmp}/autorun")
-exec 9>&-
-[[ "${out}" == 'skip: another setup-autorun holds the lock' ]] || fail 'lock prevents overlap'
+SECONDS=0
+out=$(CURL_BODY="${tmp}/setup-hang.sh" SETUP_AUTORUN_TIMEOUT_SECONDS=1 "${tmp}/autorun" 2> /dev/null) || status=$?
+[[ "${status}" == 142 && "${SECONDS}" -lt 20 && "${out}" == *'timeout: setup ran longer than 0m'*'done: exit 142' ]] \
+    || fail 'a macOS setup run that hangs is stopped'
+recorded=$(tail -n 1 "${state}/runs.tsv" | cut -f3,4)
+[[ "${recorded}" == $'new version\t142' ]] || fail 'a stopped run is recorded'
 
 echo 'setup-autorun installer, caller and runner fixtures passed'
