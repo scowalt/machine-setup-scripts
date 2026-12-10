@@ -949,19 +949,20 @@ assert node.ports[443] == 'bb'
 RACE_FIXTURE
 
 watch_home="${tmp}/watch-home"
-mkdir -p "${watch_home}/.local/share/machine-setup-log-watch" "${watch_home}/.local/state/machine-setup-log-watch" \
-    "${watch_home}/.bb/bin" "${watch_home}/skill" "${tmp}/watch-bin"
-touch "${watch_home}/.local/share/machine-setup-log-watch/watcher.py" \
-    "${watch_home}/.local/state/machine-setup-log-watch/state.sqlite3" "${watch_home}/skill/SKILL.md"
+watch_share="${watch_home}/.local/share/setup-log-watch/src/ops/setup-log-watch"
+watch_state="${watch_home}/.local/state/machine-setup-log-watch/state.sqlite3"
+mkdir -p "${watch_share}" "${watch_state%/*}" "${watch_home}/.bb/bin" "${watch_home}/skill" "${tmp}/watch-bin"
+touch "${watch_share}/watcher.py" "${watch_state}" "${watch_home}/skill/SKILL.md"
 cat > "${watch_home}/.bb/bin/bb" <<'FAKE_BB'
 #!/bin/sh
 printf %s "${WATCH_AUTOMATION}"
 FAKE_BB
 watch_enabled='{"enabled": true}'
 printf '#!/bin/sh\n' > "${tmp}/watch-bin/secrets-cli"
-chmod +x "${watch_home}/.bb/bin/bb" "${tmp}/watch-bin/secrets-cli"
-printf '{"secrets_cli": "%s", "bb_fallback": "%s", "skill": "%s"}\n' "${tmp}/watch-bin/secrets-cli" \
-    "${watch_home}/.bb/bin/bb" "${watch_home}/skill/SKILL.md" > "${watch_home}/.local/share/machine-setup-log-watch/config.json"
+printf '#!/bin/sh\n' > "${tmp}/watch-bin/alerts-heartbeat"
+chmod +x "${watch_home}/.bb/bin/bb" "${tmp}/watch-bin/secrets-cli" "${tmp}/watch-bin/alerts-heartbeat"
+printf '{"secrets_cli": "%s", "bb_fallback": "%s", "heartbeat_cli": "%s", "skill": "%s"}\n' "${tmp}/watch-bin/secrets-cli" \
+    "${watch_home}/.bb/bin/bb" "${tmp}/watch-bin/alerts-heartbeat" "${watch_home}/skill/SKILL.md" > "${watch_share}/config.json"
 watch_check() {
     WATCH_AUTOMATION="${WATCH_AUTOMATION:-${watch_enabled}}" HOME="${watch_home}" PATH="${tmp}/watch-bin:${PATH}" BB_TEST_HELPERS="${tmp}/helpers.sh" \
         bash -c 'source "$BB_TEST_HELPERS"; check_setup_log_watcher'
@@ -970,11 +971,16 @@ watch_output=$(watch_check)
 [[ "${watch_output}" == *'Setup log watcher is installed'* && "${watch_output}" != *'check:'* ]] || exit 1
 watch_output=$(WATCH_AUTOMATION='{"enabled": false}' watch_check)
 [[ "${watch_output}" == *'check: automation is missing'* ]] || exit 1
-rm "${watch_home}/skill/SKILL.md" "${watch_home}/.local/state/machine-setup-log-watch/state.sqlite3"
+chmod -x "${tmp}/watch-bin/alerts-heartbeat"
+watch_output=$(watch_check)
+[[ "${watch_output}" == *'check: config-paths is missing'* && "${watch_output}" != *'dedupe-state'* ]] || exit 1
+chmod +x "${tmp}/watch-bin/alerts-heartbeat"
+rm "${watch_home}/skill/SKILL.md" "${watch_state}"
 watch_output=$(watch_check)
 [[ "${watch_output}" == *'check: config-paths is missing'* && "${watch_output}" == *'check: dedupe-state is missing'* ]] || exit 1
 [[ "${watch_output}" != *'watcher-files'* ]] || exit 1
-rm -r "${watch_home}/.local/share/machine-setup-log-watch"
+mkdir -p "${watch_home}/.local/share/machine-setup-log-watch"
+mv "${watch_share}/watcher.py" "${watch_share}/config.json" "${watch_home}/.local/share/machine-setup-log-watch/"
 watch_output=$(watch_check)
 [[ "${watch_output}" == *'check: watcher-files is missing'* ]] || exit 1
 
