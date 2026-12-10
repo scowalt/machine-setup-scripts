@@ -10,6 +10,11 @@ over every script and Markdown file, then one parallel job per entry of
 GitHub Actions is enabled for this; the Woodpecker comment-policy pipeline below
 is unchanged.
 
+The matrix jobs are named after their suites, and those names change when a suite
+is added, so branch protection cannot require them. The fixed-name `contracts` job
+needs the inventory and the whole matrix and fails unless both succeeded, so a
+failed, cancelled or skipped suite fails it. Branch protection requires `contracts`.
+
 ## Native Linux routing
 
 The workflow selects `ci_os: linux`, matching the supported Woodpecker 3.19
