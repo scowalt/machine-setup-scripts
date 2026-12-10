@@ -30,6 +30,14 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertNotIn('bash "$test"', command)
         self.assertNotIn('pre-push', (ROOT / 'lefthook.yml').read_text())
 
+    def test_fixed_name_job_gates_on_inventory_and_every_contract(self):
+        workflow = (ROOT / '.github/workflows/contracts.yml').read_text()
+        job = re.search(r'\n  contracts:\n(.*?)(?=\n  \S+:\n|\Z)', workflow, re.S).group(1)
+        self.assertIn('    if: always()\n', job)
+        self.assertIn('    needs: [inventory, contract]\n', job)
+        self.assertIn('[ "${CONTRACT_RESULT}" = success ]', job)
+        self.assertNotIn('    name:', job)
+
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):

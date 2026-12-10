@@ -95,3 +95,18 @@ jobs:
       - name: Show contract logs
         if: failure()
         run: tail -n +1 /tmp/setup-fixture-matrix-*/*.log
+
+  contracts:
+    if: always()
+    needs: [inventory, contract]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the inventory and every contract to succeed
+        env:
+          INVENTORY_RESULT: ${{ needs.inventory.result }}
+          CONTRACT_RESULT: ${{ needs.contract.result }}
+        run: |
+          echo "inventory: ${INVENTORY_RESULT}"
+          echo "contract:  ${CONTRACT_RESULT}"
+          [ "${INVENTORY_RESULT}" = success ] && [ "${CONTRACT_RESULT}" = success ]
