@@ -11373,7 +11373,7 @@ bb_server_restore_process_override() {
 }
 
 check_setup_log_watcher() {
-    local _share="${HOME}/.local/share/machine-setup-log-watch"
+    local _share="${HOME}/.local/share/setup-log-watch/src/ops/setup-log-watch"
     local _state="${HOME}/.local/state/machine-setup-log-watch/state.sqlite3"
     local _bb="${HOME}/.bb/bin/bb" _missing=() _item
     [[ -f "${_share}/watcher.py" && -f "${_share}/config.json" ]] || _missing+=(watcher-files)
@@ -11382,7 +11382,7 @@ check_setup_log_watcher() {
         /usr/bin/python3 -I - "${_share}/config.json" 2> /dev/null <<'SETUP_LOG_WATCH_CONFIG_PY' || _missing+=(config-paths)
 import json, os, sys
 config = json.load(open(sys.argv[1]))
-sys.exit(not (os.access(config['secrets_cli'], os.X_OK) and os.access(config['bb_fallback'], os.X_OK)
+sys.exit(not (all(os.access(config[key], os.X_OK) for key in ('secrets_cli', 'bb_fallback', 'heartbeat_cli'))
               and os.path.isfile(config['skill'])))
 SETUP_LOG_WATCH_CONFIG_PY
     fi
@@ -11632,7 +11632,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 387 | Last changed: Rerun setup while Wonderbase threads wait on a question"
+    echo -e "${GRAY}Version 388 | Last changed: Check the setup log watcher where mission-control installs it"
 
     if ! acquire_setup_lock; then
         return 1
