@@ -1,0 +1,90 @@
+#!/usr/bin/python3 -I
+import hashlib
+import pathlib
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+MAX_AGE_SECONDS = 24 * 60 * 60
+DOWNLOAD_CACHE_SECONDS = 10 * 60
+HOME = pathlib.Path.home()
+RUNS = HOME / '.local/state/setup-autorun/runs.tsv'
+RUNNER = HOME / '.local/bin/setup-autorun'
+WONDERBASE_DB = HOME / '.t3/userdata/statev2.sqlite'
+BUSY_RUNS = '''
+WITH active AS (
+    SELECT run_id, thread_id FROM orchestration_v2_projection_runs
+    WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+), asking AS (
+    SELECT attempt.run_id FROM orchestration_v2_projection_runtime_requests request
+    JOIN orchestration_v2_projection_provider_turns turn ON turn.provider_turn_id = request.provider_turn_id
+    JOIN orchestration_v2_projection_run_attempts attempt ON attempt.attempt_id = turn.run_attempt_id
+    WHERE request.status = 'pending'
+        AND request.kind NOT IN ('auth_refresh', 'dynamic_tool_call')
+        AND json_extract(request.payload_json, '$.responseCapability.type') IS NOT 'message'
+)
+SELECT run.status, run.requested_at, coalesce(thread.title, run.thread_id)
+FROM orchestration_v2_projection_runs run
+LEFT JOIN orchestration_v2_projection_threads thread ON thread.thread_id = run.thread_id
+WHERE (run.run_id IN (SELECT run_id FROM active) AND run.run_id NOT IN (SELECT run_id FROM asking))
+    OR (run.status = 'queued'
+        AND json_extract(run.payload_json, '$.queueHeld') IS NOT 1
+        AND run.thread_id NOT IN (SELECT thread_id FROM active))
+ORDER BY run.requested_at
+LIMIT 50
+'''
+
+
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True).stdout.strip()
+
+
+def embedded_runner(script):
+    _, body = script.split(b"<<'SETUP_AUTORUN_RUNNER'\n", 1)
+    return body.split(b'\nSETUP_AUTORUN_RUNNER\n', 1)[0] + b'\n'
+
+
+def timer_problems():
+    for question, wanted in (('is-enabled', 'enabled'), ('is-active', 'active')):
+        state = output('systemctl', '--user', question, 'setup-autorun.timer') or 'unknown'
+        if state != wanted:
+            yield f'setup-autorun.timer is {state}, not {wanted}'
+
+
+def run_problems():
+    try:
+        started, version, _, status = RUNS.read_text().splitlines()[-1].split('\t')
+        start = datetime.fromisoformat(started).timestamp()
+    except (OSError, IndexError, ValueError) as error:
+        yield f'runs.tsv has no readable newest run: {error}'
+        return
+    if not 0 <= time.time() - start <= MAX_AGE_SECONDS:
+        yield f'the newest run started at {started}, not in the last 24 hours'
+    if status != '0':
+        yield f'the newest run, started at {started}, exited {status}'
+    script = pathlib.Path('ubuntu.sh').read_bytes()
+    if version != hashlib.sha256(script).hexdigest():
+        replaced = int(output('git', 'log', '-1', '--first-parent', '--format=%ct', '--', 'ubuntu.sh'))
+        if start > replaced + DOWNLOAD_CACHE_SECONDS:
+            yield f'the newest run, started at {started}, used an ubuntu.sh that main had already replaced'
+    elif not RUNNER.is_file() or RUNNER.read_bytes() != embedded_runner(script):
+        yield '~/.local/bin/setup-autorun is not the runner in the ubuntu.sh that the newest run used'
+
+
+problems = [*timer_problems(), *run_problems()]
+busy = []
+try:
+    busy = sqlite3.connect(f'{WONDERBASE_DB.as_uri()}?mode=ro', uri=True, timeout=10).execute(BUSY_RUNS).fetchall()
+except sqlite3.Error as error:
+    problems.append(f'~/.t3/userdata/statev2.sqlite cannot be read, so setup-autorun skips every check: {error}')
+if not problems:
+    print('ok: the published ubuntu.sh ran in the last 24 hours and exited 0')
+    sys.exit(0)
+skips = output('journalctl', '--user', '-u', 'setup-autorun.service', '-g', '^skip:', '-n', '10',
+               '-o', 'short-iso', '--no-hostname', '--no-pager', '-q')
+print(*problems, sep='\n')
+print('\nLast 10 skipped checks, newest first:', skips or 'none', sep='\n')
+print('\nWonderbase runs that count as busy now, up to 50, oldest first:', *map('\t'.join, busy or [('none',)]), sep='\n')
+sys.exit(1)

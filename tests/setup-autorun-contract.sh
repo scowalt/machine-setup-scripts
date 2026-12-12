@@ -307,7 +307,8 @@ import json, sqlite3, sys
 # ask (a live question), ask-by-message, refresh (auth_refresh), answered, or held (queueHeld).
 db = sqlite3.connect(sys.argv[1])
 db.executescript("""
-CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, status TEXT NOT NULL, requested_at TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT NOT NULL);
 CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_attempt_id TEXT);
 CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_turn_id TEXT, kind TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL);
@@ -322,8 +323,9 @@ for n, spec in enumerate(sys.argv[2:]):
     thread, status, *extra = spec.split(":")
     request = extra[0] if extra else None
     run, attempt, turn = f"run{n}", f"attempt{n}", f"turn{n}"
-    db.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)",
-               (run, thread, status, json.dumps({"queueHeld": request == "held"})))
+    db.execute("INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES (?, ?)", (thread, f"Thread {thread}"))
+    db.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?)",
+               (run, thread, status, f"2026-12-07T20:09:{n:02}.000Z", json.dumps({"queueHeld": request == "held"})))
     db.execute("INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?)", (attempt, thread, run))
     db.execute("INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, ?)", (turn, thread, attempt))
     if request in requests:
@@ -503,4 +505,119 @@ out=$(CURL_BODY="${tmp}/setup-hang.sh" SETUP_AUTORUN_TIMEOUT_SECONDS=1 "${tmp}/a
 recorded=$(tail -n 1 "${state}/runs.tsv" | cut -f3,4)
 [[ "${recorded}" == $'new version\t142' ]] || fail 'a stopped run is recorded'
 
-echo 'setup-autorun installer, caller and runner fixtures passed'
+checkout="${tmp}/checkout"
+runs_tsv="${home}/.local/state/setup-autorun/runs.tsv"
+now=$(date +%s)
+version=$(sha256sum ubuntu.sh | cut -d' ' -f1)
+mkdir -p "${tmp}/proof-bin" "${checkout}" "${runs_tsv%/*}" "${home}/.t3/userdata"
+cp -R .agents "${checkout}/.agents"
+ln -s "${tmp}/wonderbase.sqlite" "${home}/.t3/userdata/statev2.sqlite"
+cat > "${tmp}/proof-bin/systemctl" <<'MOCK'
+#!/bin/sh
+case "$*" in
+    '--user is-enabled setup-autorun.timer') echo "${TIMER_ENABLED:-enabled}" ;;
+    '--user is-active setup-autorun.timer') echo "${TIMER_ACTIVE:-active}" ;;
+esac
+MOCK
+cat > "${tmp}/proof-bin/journalctl" <<'MOCK'
+#!/bin/sh
+echo '2026-12-09T15:39:10-05:00 bash[1]: skip: 3 Wonderbase run(s) active'
+MOCK
+cat > "${tmp}/prove" <<'MOCK'
+#!/usr/bin/env bash
+cd "${SETUP_AUTORUN_TEST_ROOT}/checkout" || exit
+HOME="${SETUP_AUTORUN_TEST_ROOT}/home" PATH="${SETUP_AUTORUN_TEST_ROOT}/proof-bin:${PATH}" \
+    .agents/outcomes/setup-autorun-runs/proof 2>&1
+MOCK
+chmod +x "${tmp}/proof-bin/systemctl" "${tmp}/proof-bin/journalctl" "${tmp}/prove"
+checkout_git() {
+    GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" \
+        git -C "${checkout}" -c user.name=fixture -c user.email=fixture@example.invalid -c maintenance.auto=false "${@:2}"
+}
+publish() {
+    sed "s/^MIN_INTERVAL_SECONDS=.*/&${2:-}/" ubuntu.sh > "${checkout}/ubuntu.sh"
+    checkout_git "$1" add ubuntu.sh
+    checkout_git "$1" commit -q -m 'Change setup'
+}
+record() {
+    local started
+    started=$(date -d "@$1" --iso-8601=seconds)
+    printf '%s\t%s\thourly rerun\t%s\n' "${started}" "${version}" "$2" >> "${runs_tsv}"
+}
+healthy() {
+    "${tmp}/install" > /dev/null
+    rm -rf -- "${checkout}/.git" "${runs_tsv}"
+    checkout_git "${now}" init -q -b main
+    publish $(( now - 172800 ))
+    record $(( now - 7200 )) 1
+    record $(( now - 3600 )) 0
+    wonderbase_db a:running b:running:ask
+}
+holds() {
+    out=$("${tmp}/prove") || fail "the outcome holds when $1: ${out}"
+    [[ "${out}" == 'ok: the published ubuntu.sh ran in the last 24 hours and exited 0' ]] || fail "the proof prints one steady line when $1"
+}
+breaks() {
+    status=0
+    out=$("${tmp}/prove") || status=$?
+    [[ "${status}" == 1 && "${out}" == *"$2"* ]] || fail "the outcome breaks when $1: ${out}"
+}
+
+healthy
+holds 'setup ran an hour ago and a thread is busy now'
+publish $(( now - 1800 )) ' # changed'
+holds 'main changed the runner after the newest run'
+healthy
+publish $(( now - 3900 )) ' # changed'
+holds 'the newest run started while the version before the change was still cached'
+healthy
+checkout_git $(( now - 86400 )) checkout -q -b change
+publish $(( now - 86400 )) ' # changed'
+checkout_git $(( now - 1800 )) checkout -q main
+checkout_git $(( now - 1800 )) merge -q --no-ff -m 'Merge change' change
+holds 'main merged an older commit after the newest run'
+healthy
+rm -rf -- "${state}"
+AUTORUN_RUNNER="${runner}" "${tmp}/autorun" > /dev/null
+cp "${state}/runs.tsv" "${runs_tsv}"
+publish "${now}" ' # changed'
+holds 'setup-autorun itself recorded the newest run'
+
+healthy
+publish $(( now - 5400 )) ' # changed'
+breaks 'the newest run used a version main had replaced' 'used an ubuntu.sh that main had already replaced'
+healthy
+printf '#!/bin/sh\n' > "${runner}"
+breaks 'setup ran and left an old runner in place' 'is not the runner in the ubuntu.sh that the newest run used'
+rm -- "${runner}"
+breaks 'the runner is missing' 'is not the runner in the ubuntu.sh that the newest run used'
+healthy
+TIMER_ENABLED=disabled breaks 'the timer is disabled' 'setup-autorun.timer is disabled, not enabled'
+TIMER_ACTIVE=inactive breaks 'the timer is stopped' 'setup-autorun.timer is inactive, not active'
+record $(( now - 1800 )) 1
+breaks 'the newest run failed' 'exited 1'
+record $(( now + 3600 )) 0
+breaks 'the newest run is in the future' 'not in the last 24 hours'
+for row in '' 'not a row' $'yesterday\tversion\thourly rerun\t0'; do
+    printf '%s' "${row}" > "${runs_tsv}"
+    breaks "the newest row is '${row}'" 'runs.tsv has no readable newest run'
+done
+rm -- "${runs_tsv}"
+breaks 'there is no run history' 'runs.tsv has no readable newest run'
+healthy
+printf 'not a database' > "${tmp}/wonderbase.sqlite"
+breaks 'Wonderbase state is unreadable' 'statev2.sqlite cannot be read'
+rm -- "${tmp}/wonderbase.sqlite"
+breaks 'Wonderbase state is missing' 'statev2.sqlite cannot be read'
+
+rm -- "${runs_tsv}"
+record $(( now - 86460 )) 0
+wonderbase_db a:running:ask b:running:ask-by-message c:running:refresh d:running:answered e:running e:queued f:queued g:queued:held h:completed
+breaks 'setup has not run for a day' 'not in the last 24 hours'
+[[ "${out}" == *'skip: 3 Wonderbase run(s) active'*$'running\t2026-12-07T20:09:04.000Z\tThread e'* ]] \
+    || fail 'a broken outcome shows the skipped checks and the busy runs'
+listed=$(grep -c $'\t2026-12-07T20:09:' <<< "${out}")
+gate=$(AUTORUN_RUNNER="${runner}" AUTORUN_PATH="${nobb}" WONDERBASE_DB="${tmp}/wonderbase.sqlite" "${tmp}/autorun" --dry-run)
+[[ "${gate}" == "skip: ${listed} Wonderbase run(s) active" ]] || fail "a broken outcome lists the runs that setup-autorun counts: ${gate}"
+
+echo 'setup-autorun installer, caller, runner and outcome proof fixtures passed'
