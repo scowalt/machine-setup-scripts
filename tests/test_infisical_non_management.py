@@ -49,9 +49,7 @@ def bash_fixture(name):
     source = (ROOT / name).read_text()
     names = set(re.findall(r'^([A-Za-z_][A-Za-z_0-9]*)\(\) [\{(]', source, re.M))
     code = '\n'.join(f'{n}() {{ record request:{n}; }}' for n in sorted(names))
-    retained = ['run_setup_tasks', 'main', 'install_secrets_manager']
-    if name in APT:
-        retained.append('install_doppler')
+    retained = ['run_setup_tasks', 'main']
     if name == 'wsl.sh':
         retained.append('fail_unsupported_headless')
     elif name != 'mac.sh':
@@ -71,7 +69,6 @@ print_error() { record "error:$*"; }
 command() {
     record "command:$*"
     case "$*" in
-        '-v doppler') [[ "$DOPPLER_PRESENT" == 1 ]] ;;
         '-v infisical') [[ "$RESIDUAL" == 1 ]] ;;
         '-v brew') return 0 ;;
         *) return 1 ;;
@@ -84,8 +81,6 @@ env_local_flag_is_one() { [[ "${!1}" == 1 ]]; }
 uname() { printf 'Linux\n'; }
 is_wsl_environment() { return 1; }
 is_container_environment() { [[ "$CONTAINER" == 1 ]]; }
-ensure_brew_item_trusted() { record doppler-trust; [[ "$TRUST" == 1 ]]; }
-ensure_brew_formula_trusted() { record doppler-trust; [[ "$TRUST" == 1 ]]; }
 install_opencode_cli() { record opencode; [[ "$FAILURE" != opencode ]]; }
 fix_dpkg_and_broken_dependencies() { record repair; }
 update_dependencies() { record apt-update; [[ "$FAILURE" != update ]]; }
@@ -110,8 +105,8 @@ brew() { record "brew:$*"; }
 
 
 class NonManagement(unittest.TestCase):
-    def run_bash(self, name, work, residual, failure='none', present='0', persona='primary',
-                 headless='0', container='0', readiness='ready', trust='1'):
+    def run_bash(self, name, work, residual, failure='none', persona='primary',
+                 headless='0', container='0', readiness='ready'):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / 'home'; home.mkdir()
@@ -120,12 +115,11 @@ class NonManagement(unittest.TestCase):
             events = root / 'events'
             env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'EVENTS': str(events),
                    'WORK_MACHINE': work, 'RESIDUAL': str(int(residual)),
-                   'DOPPLER_PRESENT': present, 'FAILURE': failure,
+                   'FAILURE': failure,
                    'PERSONA': persona, 'SHELL': '/bin/bash', 'HEADLESS': headless,
-                   'CONTAINER': container, 'MACOS_DEVELOPER_TOOLS_STATE': readiness, 'TRUST': trust}
+                   'CONTAINER': container, 'MACOS_DEVELOPER_TOOLS_STATE': readiness}
             gated = headless == '1' and (name == 'wsl.sh' or container == '1')
-            failed = (failure != 'none' or gated
-                      or (name in BREW and persona == 'primary' and work == '0' and trust == '0'))
+            failed = failure != 'none' or gated
             for repeat in range(2):
                 events.write_text('')
                 result = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', bash_fixture(name)],
@@ -135,6 +129,7 @@ class NonManagement(unittest.TestCase):
                     self.assertEqual(snapshot(home), before)
                     self.assertNotIn('infisical', '\n'.join(calls).lower())
                     self.assertNotIn('infisical', (result.stdout + result.stderr).lower())
+                    self.assertFalse([c for c in calls if 'doppler' in c and not c.startswith('request:')])
                     self.assertFalse(any(c.startswith('forbidden:') for c in calls), calls)
                     self.assertEqual(result.returncode, int(failed), result.stdout + result.stderr)
                     self.assertEqual(result.stderr, '')
@@ -155,7 +150,6 @@ class NonManagement(unittest.TestCase):
                             self.assertLess(calls.index('apt-update'), calls.index('core'))
                         if name == 'ubuntu.sh':
                             self.assertLess(calls.index('repair'), calls.index('apt-update'))
-                        self.assertEqual('sudo:apt-get install -y doppler' in calls, work == '0')
 
     def test_homebrew_callers_leave_legacy_state_unmanaged_without_expanding_account_scope(self):
         for name in BREW:
@@ -165,9 +159,7 @@ class NonManagement(unittest.TestCase):
                         with self.subTest(platform=name, persona=persona, work=work, residual=residual):
                             calls = self.run_bash(name, work, residual, persona=persona)
                             self.assertEqual('brew-update' in calls, persona == 'primary')
-                            install = 'brew:install --cask dopplerhq/doppler/doppler' if name == 'mac.sh' else 'brew:install dopplerhq/'
-                            installs = [c for c in calls if c.startswith(install)]
-                            self.assertEqual(len(installs), int(work == '0' and persona == 'primary'))
+                            self.assertFalse(any(c.startswith('brew:install') for c in calls), calls)
                             if persona == 'secondary':
                                 self.assertNotIn('request:install_homebrew', calls)
                                 self.assertNotIn('request:install_core_packages', calls)
@@ -180,7 +172,7 @@ class NonManagement(unittest.TestCase):
                     update = 'brew-update' if name in BREW else 'final-update' if name == 'wsl.sh' else 'apt-update'
                     self.assertLess(calls.index(update), calls.index('pending-reboot'))
 
-    def run_windows(self, work, residual, failure='none', present='0', headless='0'):
+    def run_windows(self, work, residual, failure='none', headless='0'):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / 'home'; home.mkdir()
@@ -191,7 +183,7 @@ class NonManagement(unittest.TestCase):
                        XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                        XDG_CACHE_HOME=str(root / 'cache'), EVENTS=str(events),
                        FIXTURE_LOG_DIR=str(root / 'logs'), WORK_MACHINE=work,
-                       DOPPLER_PRESENT=present, FAILURE=failure, HEADLESS=headless)
+                       FAILURE=failure, HEADLESS=headless)
             for repeat in range(2):
                 events.write_text('')
                 result = subprocess.run([PWSH, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
@@ -203,6 +195,7 @@ class NonManagement(unittest.TestCase):
                     self.assertEqual(snapshot(home), before)
                     self.assertNotIn('infisical', '\n'.join(calls).lower())
                     self.assertNotIn('infisical', (result.stdout + result.stderr).lower())
+                    self.assertNotIn('doppler', '\n'.join(calls).lower())
                     self.assertEqual(result.returncode, int(failure != 'none' or headless == '1'),
                                      result.stdout + result.stderr)
                     self.assertEqual(calls[0], 'log-start')
@@ -219,8 +212,7 @@ class NonManagement(unittest.TestCase):
                     self.assertLess(calls.index('winget-update'), calls.index('windows-update'))
                     self.assertLess(calls.index('windows-update'), calls.index('pending-reboot'))
                     self.assertEqual(calls[-1], 'finalized')
-                    installs = [c for c in calls if c.startswith('winget:install -e --id doppler.doppler ')]
-                    self.assertEqual(len(installs), int(work == '0'))
+                    self.assertFalse(any(c.startswith('winget:install') for c in calls), calls)
 
     @unittest.skipUnless(PWSH, 'Set PWSH_BIN; Linux PowerShell is not native Windows evidence')
     def test_windows_independent_failure_and_opencode_deferral_survive_finalization(self):
@@ -235,7 +227,6 @@ class NonManagement(unittest.TestCase):
     def test_mac_work_ignores_legacy_readiness_but_exact_headless_gates_remain(self):
         calls = self.run_bash('mac.sh', '0', True, readiness='unverified')
         self.assertIn('brew-update', calls)
-        self.assertTrue(any(c.startswith('brew:install') for c in calls))
         for name in (*APT, 'bazzite.sh'):
             for headless in ('1', 'true'):
                 with self.subTest(platform=name, headless=headless):
@@ -245,24 +236,8 @@ class NonManagement(unittest.TestCase):
                         for event in ('apt-update', 'core', 'brew-update', 'final-update', 'pending-reboot'):
                             self.assertNotIn(event, calls)
 
-    def test_bash_personal_doppler_presence_and_trust_are_not_bypassed(self):
-        for name in (*APT, *BREW):
-            for work in ('0', '1'):
-                with self.subTest(platform=name, work=work):
-                    calls = self.run_bash(name, work, True, present='1')
-                    self.assertFalse(any('install' in c and 'doppler' in c for c in calls))
-                    self.assertEqual('command:-v doppler' in calls, work == '0')
-            if name in BREW:
-                calls = self.run_bash(name, '0', True, trust='0')
-                self.assertIn('doppler-trust', calls)
-                self.assertFalse(any(c.startswith('brew:install') for c in calls))
-
     @unittest.skipUnless(PWSH, 'Set PWSH_BIN; Linux PowerShell is not native Windows evidence')
-    def test_windows_doppler_presence_and_exact_headless_boundary_remain(self):
-        for work in ('0', '1'):
-            calls = self.run_windows(work, True, present='1')
-            self.assertFalse(any(c.startswith('winget:install') for c in calls))
-            self.assertEqual('command:doppler' in calls, work == '0')
+    def test_windows_exact_headless_boundary_remains(self):
         for headless in ('1', 'true'):
             calls = self.run_windows('1', True, headless=headless)
             self.assertEqual('unrelated' in calls, headless != '1')

@@ -8344,41 +8344,6 @@ install_tailscale() {
     print_message "Skipping Tailscale installation as it is not needed on WSL."
 }
 
-install_doppler() {
-    if command -v doppler &>/dev/null; then
-        print_debug "Doppler CLI already installed."
-        return
-    fi
-
-    if ! can_sudo; then
-        print_warning "No sudo access - cannot install Doppler CLI."
-        return
-    fi
-
-    print_message "Installing Doppler CLI..."
-
-    local signing_key
-    signing_key=$(curl -sLf --retry 3 --tlsv1.2 --proto "=https" \
-        'https://packages.doppler.com/public/cli/gpg.DE2A7741A397C129.key')
-    echo "${signing_key}" | sudo gpg --dearmor -o /usr/share/keyrings/doppler-archive-keyring.gpg
-
-    echo "deb [signed-by=/usr/share/keyrings/doppler-archive-keyring.gpg] https://packages.doppler.com/public/cli/deb/debian any-version main" \
-        | sudo tee /etc/apt/sources.list.d/doppler-cli.list >/dev/null
-
-    sudo apt-get update -qq
-    if sudo apt-get install -y doppler; then
-        print_success "Doppler CLI installed."
-    else
-        print_error "Failed to install Doppler CLI."
-    fi
-}
-
-install_secrets_manager() {
-    if [[ "${WORK_MACHINE:-}" != "1" ]]; then
-        install_doppler
-    fi
-}
-
 update_gcloud_components() {
     if ! command -v gcloud &>/dev/null; then
         print_debug "Google Cloud CLI not installed; skipping component update."
@@ -9747,7 +9712,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 WSL Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 299 | Last changed: Wait for github.com HTTPS connectivity after apt upgrade${NC}"
+    echo -e "${GRAY}Version 300 | Last changed: Stop installing the Doppler CLI${NC}"
 
     if ! acquire_setup_lock; then
         return 1
@@ -9794,7 +9759,6 @@ run_setup_tasks() {
     print_section "Security Tools"
     install_1password_cli
     install_tailscale
-    install_secrets_manager
     install_gcloud_cli
     setup_unattended_upgrades
 

@@ -166,7 +166,7 @@ class CLT(unittest.TestCase):
 
     def test_actual_failures_continue_later_work_and_finalize_nonzero(self):
         for task in ('install_homebrew', 'install_core_packages',
-                     'install_secrets_manager', 'install_gcloud_cli', 'setup_tailscale',
+                     'retire_legacy_doppler_tap', 'install_gcloud_cli', 'setup_tailscale',
                      'install_nerd_font', 'install_betterdisplay', 'install_fluidvoice', 'install_vicinae', 'initialize_chezmoi',
                      'install_opencode_cli', 'install_gitea_client',
                      'install_bun', 'install_sfw', 'retire_gemini_cli',

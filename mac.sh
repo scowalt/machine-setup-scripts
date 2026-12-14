@@ -818,11 +818,6 @@ report_unmanaged_untrusted_brew_items() {
             libsql/sqld/sqld|tursodatabase/tap/turso)
                 continue
                 ;;
-            dopplerhq/doppler/doppler)
-                if [[ "${_section}" == "cask" && "${WORK_MACHINE:-}" != "1" ]]; then
-                    continue
-                fi
-                ;;
             *) ;;
         esac
 
@@ -1064,7 +1059,7 @@ retire_legacy_doppler_tap() {
         return 1
     fi
     if [[ -n "${legacy_items}" ]]; then
-        print_warning "Legacy Doppler tap still provides installed packages; preserving it. Replace them with: ${legacy_items} && brew install --cask dopplerhq/doppler/doppler, then rerun setup."
+        print_warning "Legacy Doppler tap still provides installed packages; preserving it. Remove them with: ${legacy_items}, then rerun setup."
         return 1
     fi
     if ! after=$(doppler_tap_snapshot "${tap_path}" 2>/dev/null) || [[ "${before}" != "${after}" ]] ||
@@ -1081,26 +1076,6 @@ retire_legacy_doppler_tap() {
     fi
     print_debug "Retired unused legacy Doppler tap; installed tools and credentials were preserved."
     return 0
-}
-
-install_secrets_manager() {
-    [[ "${WORK_MACHINE:-}" != "1" ]] || return 0
-    if ! ensure_brew_item_trusted cask "dopplerhq/doppler/doppler" "dopplerhq/doppler"; then
-        print_warning "Doppler cask is not trusted; skipping Doppler CLI."
-        return 1
-    fi
-    retire_legacy_doppler_tap || return 1
-    if command -v doppler &>/dev/null; then
-        print_debug "Doppler CLI already installed."
-        return 0
-    fi
-    print_message "Installing Doppler CLI..."
-    if brew install --cask dopplerhq/doppler/doppler; then
-        print_success "Doppler CLI installed."
-    else
-        print_error "Failed to install Doppler CLI."
-        return 1
-    fi
 }
 
 update_gcloud_components() {
@@ -10628,7 +10603,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 349 | Last changed: Rerun setup while Wonderbase threads wait on a question${NC}"
+    echo -e "${GRAY}Version 350 | Last changed: Stop installing the Doppler CLI${NC}"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10653,7 +10628,7 @@ run_setup_tasks() {
 
         print_section "Core Packages"
         install_core_packages || _setup_had_errors=1
-        install_secrets_manager || _setup_had_errors=1
+        retire_legacy_doppler_tap || _setup_had_errors=1
         install_gcloud_cli || _setup_had_errors=1
 
         block_public_upload_services

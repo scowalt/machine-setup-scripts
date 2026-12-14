@@ -195,7 +195,7 @@ finish_setup_log() { echo "final:$1"; return "$1"; }
                 self.assertIn(f'final:{status}', result.stdout)
                 self.assertNotIn('FORBIDDEN:', result.stdout + result.stderr)
 
-    def doppler(self, legacy=False, dirty=False, referenced=False, remote='official', failure='', installed=True, work=False, native_git=False, state=''):
+    def doppler(self, legacy=False, dirty=False, referenced=False, remote='official', failure='', work=False, native_git=False, state=''):
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw); tap = home / 'Library/Taps/dopplerhq/homebrew-cli'
             tap.mkdir(parents=True)
@@ -241,8 +241,8 @@ finish_setup_log() { echo "final:$1"; return "$1"; }
             inventory = {'formulae': [], 'casks': [{'tap': cask_tap, 'token': 'doppler', 'full_token': f'{cask_tap}/doppler'}]}
             (home / 'tap.json').write_text(json.dumps(tap_info))
             (home / 'inventory.json').write_text('{' if state == 'malformed-inventory' else json.dumps(inventory))
-            code = helpers('doppler_tap_git', 'doppler_tap_snapshot', 'retire_legacy_doppler_tap', 'ensure_brew_item_trusted',
-                           'install_secrets_manager', 'list_unresolved_brew_outdated_items', 'update_brew')
+            code = helpers('doppler_tap_git', 'doppler_tap_snapshot', 'retire_legacy_doppler_tap',
+                           'list_unresolved_brew_outdated_items', 'update_brew')
             code += '\n' + LOGGERS + r'''
 SETUP_BREW_TRUST_FAILURES=0
 SETUP_TMUX_PINNED=0
@@ -262,9 +262,6 @@ fixture_tap_git() {
 if [[ "${NATIVE_GIT}" != 1 ]]; then
     doppler_tap_git() { fixture_tap_git "$@"; }
 fi
-command() {
-    if [[ "$*" == '-v doppler' ]]; then [[ "${INSTALLED_DOPPLER}" == 1 ]]; else builtin command "$@"; fi
-}
 brew() {
     printf '%s\n' "$*" >> "${HOME}/calls"
     [[ "$*" != "${FAILURE}" ]] || return 1
@@ -289,7 +286,6 @@ brew() {
                 return 1
             fi
             rm "${HOME}/legacy" ;;
-        'trust --formula dopplerhq/cli/doppler'|'trust --cask dopplerhq/doppler/doppler'|'install --cask dopplerhq/doppler/doppler') return 0 ;;
         update)
             if [[ -f "${HOME}/legacy" ]]; then
                 printf 'Error: Refusing automatic redirect from dopplerhq/cli to https://github.com/DopplerHQ/homebrew-doppler.git.\n' >&2
@@ -304,7 +300,7 @@ if [[ "${STATE}" == git-controls ]]; then
     export GIT_CONFIG_GLOBAL="${HOME}/wrong-config" GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='do-not-execute-fixture-control'
 fi
-install_secrets_manager
+retire_legacy_doppler_tap
 setup_status=$?
 update_brew
 update_status=$?
@@ -313,7 +309,7 @@ update_status=$?
             result = subprocess.run(['/bin/bash', '-u', '-c', code], text=True, capture_output=True,
                                     env={'PATH': '/usr/bin:/bin', 'HOME': raw, 'DIRTY': str(int(dirty)),
                                          'REFERENCED': str(int(referenced)), 'FAILURE': failure,
-                                         'INSTALLED_DOPPLER': str(int(installed)), 'WORK_MACHINE': str(int(work)),
+                                         'WORK_MACHINE': str(int(work)),
                                          'NATIVE_GIT': str(int(native_git)), 'STATE': state}, timeout=10)
             calls = (home / 'calls').read_text()
             self.assertNotIn('uninstall-attempt', result.stdout)
@@ -321,12 +317,14 @@ update_status=$?
             self.assertNotIn('trust-bypass-leak', result.stdout)
             return result, calls, (home / 'legacy').exists()
 
-    def test_canonical_cask_does_not_reintroduce_redirecting_tap(self):
-        result, calls, legacy = self.doppler()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('tap dopplerhq/cli\n', calls)
-        self.assertIn('trust --cask dopplerhq/doppler/doppler\n', calls)
-        self.assertFalse(legacy)
+    def test_setup_neither_installs_trusts_nor_taps_doppler(self):
+        for work in (False, True):
+            with self.subTest(work=work):
+                result, calls, legacy = self.doppler(work=work)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn('doppler', calls)
+                self.assertFalse([c for c in calls.splitlines() if c.split(' ')[0] in ('install', 'trust', 'tap') and c != 'tap'])
+                self.assertFalse(legacy)
 
     def test_unused_clean_legacy_tap_is_retired_before_update(self):
         result, calls, legacy = self.doppler(legacy=True)
@@ -360,7 +358,7 @@ update_status=$?
         self.assertIn('untap dopplerhq/cli\n', calls)
         self.assertFalse(legacy)
 
-    def test_only_personal_canonical_cask_has_managed_trust_classification(self):
+    def test_untrusted_doppler_cask_is_reported_as_unmanaged_on_every_machine(self):
         code = helpers('report_unmanaged_untrusted_brew_items') + '\n' + LOGGERS + r'''
 brew() {
     case "$*" in
@@ -376,8 +374,8 @@ report_unmanaged_untrusted_brew_items
             for work in (False, True):
                 result = subprocess.run(['/bin/bash', '-u', '-c', code], capture_output=True, text=True,
                                         env={'HOME': raw, 'PATH': '/usr/bin:/bin', 'WORK_MACHINE': str(int(work))}, timeout=10)
-                self.assertEqual(result.returncode, int(work), result.stdout + result.stderr)
-                self.assertEqual('Unmanaged Homebrew cask' in result.stdout, work)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('Unmanaged Homebrew cask dopplerhq/doppler/doppler', result.stdout)
 
     def test_uncertain_or_referenced_legacy_tap_is_preserved_and_fails(self):
         for options in ({'dirty': True}, {'referenced': True}, {'remote': 'custom'}, {'failure': 'git'},
@@ -391,8 +389,7 @@ report_unmanaged_untrusted_brew_items
     def test_referenced_legacy_tap_warning_names_the_replacement_commands(self):
         result, _, _ = self.doppler(legacy=True, referenced=True)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('Replace them with: brew uninstall --cask dopplerhq/cli/doppler && '
-                      'brew install --cask dopplerhq/doppler/doppler, then rerun setup.', result.stdout)
+        self.assertIn('Remove them with: brew uninstall --cask dopplerhq/cli/doppler, then rerun setup.', result.stdout)
 
     def test_unreadable_inventory_warning_is_distinct(self):
         result, _, _ = self.doppler(legacy=True, failure='info --json=v2 --installed')
@@ -400,22 +397,17 @@ report_unmanaged_untrusted_brew_items
         self.assertIn('Could not list installed Homebrew packages; preserving the legacy Doppler tap.', result.stdout)
         self.assertNotIn('still provides installed packages', result.stdout)
 
-    def test_install_trust_inventory_and_untap_failures_remain_failures(self):
-        for options in ({'installed': False, 'failure': 'install --cask dopplerhq/doppler/doppler'},
-                        {'failure': 'trust --cask dopplerhq/doppler/doppler'}, {'failure': 'tap'},
-                        {'legacy': True, 'failure': 'untap dopplerhq/cli'}):
+    def test_tap_inventory_and_untap_failures_remain_failures(self):
+        for options in ({'failure': 'tap'}, {'legacy': True, 'failure': 'untap dopplerhq/cli'}):
             with self.subTest(options=options):
                 result, _, _ = self.doppler(**options)
                 self.assertEqual(result.returncode, 1, result.stdout)
 
-
-    def test_fresh_install_uses_cask_and_work_machine_is_untouched(self):
-        result, calls, _ = self.doppler(installed=False)
+    def test_work_machines_retire_the_legacy_tap_too(self):
+        result, calls, legacy = self.doppler(legacy=True, work=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('install --cask dopplerhq/doppler/doppler', calls)
-        result, calls, _ = self.doppler(work=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('doppler', calls)
+        self.assertIn('untap dopplerhq/cli\n', calls)
+        self.assertFalse(legacy)
 
 
 if __name__ == '__main__':
