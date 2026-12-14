@@ -4,7 +4,7 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Setup parse failed' }
 $definitions = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] })
-$required = @('Invoke-WindowsSetupTasks', 'Initialize-WindowsEnvironment', 'Install-SecretsManager', 'Assert-HeadlessUnsupported')
+$required = @('Invoke-WindowsSetupTasks', 'Initialize-WindowsEnvironment', 'Assert-HeadlessUnsupported')
 foreach ($name in $required) {
     $selected = @($definitions | Where-Object Name -eq $name)
     if ($selected.Count -ne 1) { throw 'Caller selection failed' }
@@ -23,10 +23,6 @@ function Test-EnvLocalFlag { param($Name) [Environment]::GetEnvironmentVariable(
 function Get-Command {
     param($Name, $ErrorAction)
     Record "command:$Name"
-    if ($Name -eq 'doppler') {
-        if ($env:DOPPLER_PRESENT -eq '1') { return 'fixture-doppler' }
-        return
-    }
     throw 'Unexpected command inventory'
 }
 function winget { Record "winget:$args"; $global:LASTEXITCODE = 0 }

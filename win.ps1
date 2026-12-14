@@ -326,22 +326,6 @@ function Install-GiteaClient {
     Write-Success "Gitea client is ready ($($versionOutput -join ' '))."
 }
 
-function Install-SecretsManager {
-    if (-not (Test-EnvLocalFlag "WORK_MACHINE")) {
-        if (Get-Command doppler -ErrorAction SilentlyContinue) {
-            Write-Host "  Doppler CLI already installed." -ForegroundColor DarkGray
-            return
-        }
-        Write-Host "$arrow Installing Doppler CLI..." -ForegroundColor Cyan
-        winget install -e --id "doppler.doppler" --silent --accept-package-agreements --accept-source-agreements
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "$success Doppler CLI installed." -ForegroundColor Green
-        } else {
-            Write-Host "$failIcon Failed to install Doppler CLI." -ForegroundColor Red
-        }
-    }
-}
-
 function Update-GcloudComponents {
     if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
         Write-Debug "Google Cloud CLI not installed; skipping component update."
@@ -9452,7 +9436,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 223 | Last changed: Install Vicinae instead of Flow Launcher"
+    Write-Host "Version 224 | Last changed: Stop installing the Doppler CLI"
 
     Assert-HeadlessUnsupported
 
@@ -9463,7 +9447,6 @@ function Invoke-WindowsSetupTasks {
 
     Write-Section "Package Installation"
     Install-WingetPackages
-    Install-SecretsManager
     Install-GcloudCli
 
     Write-Section "SSH Configuration"

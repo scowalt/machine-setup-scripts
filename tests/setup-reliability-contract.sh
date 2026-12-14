@@ -422,9 +422,9 @@ fi
 assert_contains mac.sh 'brew trust "\$\{_trust_flag\}" "\$\{_item\}"' 'item-level trust command'
 assert_contains mac.sh 'ensure_brew_item_trusted formula "libsql/sqld/sqld"' 'item-level libsql trust'
 assert_contains mac.sh 'ensure_brew_item_trusted formula "tursodatabase/tap/turso"' 'item-level Turso trust'
-assert_contains mac.sh 'ensure_brew_item_trusted cask "dopplerhq/doppler/doppler"' 'item-level Doppler cask trust'
 for file in "${bash_setup_scripts[@]}" win.ps1; do
     assert_not_contains "${file}" 'install_sessionwatcher|soren-starck/tap/sessionwatcher' 'SessionWatcher installer or managed trust'
+    assert_not_contains "${file}" 'dopplerhq/doppler|doppler\.doppler|packages\.doppler\.com|install_doppler|-v doppler|Get-Command doppler' 'Doppler CLI installer or managed trust'
 done
 assert_not_contains mac.sh 'brew trust "\$\{tap\}"' 'whole-tap trust'
 assert_contains mac.sh 'Unmanaged Homebrew .* remains untrusted and may be skipped' 'actionable unmanaged-tap item warning'
@@ -432,7 +432,6 @@ assert_contains mac.sh 'Unmanaged Homebrew .* remains untrusted and may be skipp
 assert_contains bazzite.sh 'brew trust --formula "\$\{item\}"' 'Bazzite item-level formula trust'
 assert_contains bazzite.sh 'ensure_brew_formula_trusted "libsql/sqld/sqld"' 'Bazzite libsql trust'
 assert_contains bazzite.sh 'ensure_brew_formula_trusted "tursodatabase/tap/turso"' 'Bazzite Turso trust'
-assert_contains bazzite.sh 'ensure_brew_formula_trusted "dopplerhq/doppler/doppler"' 'Bazzite Doppler trust'
 assert_not_contains bazzite.sh 'brew trust (dopplerhq|libsql|tursodatabase)/' 'Bazzite whole-tap trust'
 assert_contains bazzite.sh 'HOMEBREW_NO_AUTO_UPDATE=1' 'Bazzite install-time auto-update suppression'
 assert_contains bazzite.sh 'HOMEBREW_NO_INSTALL_CLEANUP=1' 'Bazzite install-time cleanup suppression'
@@ -460,18 +459,18 @@ bazzite_trust_output=$(SETUP_SCRIPT="${repo_root}/bazzite.sh" SOURCE_WITHOUT_MAI
     source <(sed "${SOURCE_WITHOUT_MAIN}" "${SETUP_SCRIPT}")
     brew() {
         if [[ "$1" == "tap" && "$#" -eq 1 ]]; then
-            printf "%s\n" dopplerhq/doppler
+            printf "%s\n" tursodatabase/tap
         else
             printf "%s\n" "$*" >> "${BREW_CALL_LOG}"
         fi
     }
     BREW_CALL_LOG=$(mktemp)
     export BREW_CALL_LOG
-    ensure_brew_formula_trusted dopplerhq/doppler/doppler dopplerhq/doppler
+    ensure_brew_formula_trusted tursodatabase/tap/turso tursodatabase/tap
     cat "${BREW_CALL_LOG}"
     rm -f "${BREW_CALL_LOG}"
 ')
-grep -q '^trust --formula dopplerhq/doppler/doppler$' <<< "${bazzite_trust_output}" || fail 'bazzite.sh: Doppler trust was not formula-scoped'
+grep -q '^trust --formula tursodatabase/tap/turso$' <<< "${bazzite_trust_output}" || fail 'bazzite.sh: Turso trust was not formula-scoped'
 
 codex_tmp=$(mktemp -d)
 mkdir -p "${codex_tmp}/home"

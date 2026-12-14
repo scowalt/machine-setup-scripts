@@ -463,26 +463,6 @@ install_core_packages() {
     fi
 }
 
-install_secrets_manager() {
-    if [[ "${WORK_MACHINE:-}" != "1" ]]; then
-        if ! ensure_brew_formula_trusted "dopplerhq/doppler/doppler" "dopplerhq/doppler"; then
-            print_error "Doppler CLI formula is not trusted."
-            return 1
-        fi
-        if command -v doppler &>/dev/null; then
-            print_debug "Doppler CLI already installed."
-            return
-        fi
-        print_message "Installing Doppler CLI..."
-        if brew install dopplerhq/doppler/doppler; then
-            print_success "Doppler CLI installed."
-        else
-            print_error "Failed to install Doppler CLI."
-            return 1
-        fi
-    fi
-}
-
 update_gcloud_components() {
     if ! command -v gcloud &>/dev/null; then
         print_debug "Google Cloud CLI not installed; skipping component update."
@@ -9694,7 +9674,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 217 | Last changed: Install the Vicinae launcher on headed machines"
+    echo -e "${GRAY}Version 218 | Last changed: Stop installing the Doppler CLI"
 
     if ! acquire_setup_lock; then
         return 1
@@ -9722,7 +9702,6 @@ run_setup_tasks() {
 
     print_debug "bb desktop is owner-managed; existing applications and forks are untouched."
 
-    install_secrets_manager || _setup_had_errors=1
     install_gcloud_cli
     install_brew_packages || return 1
     setup_tailscale_ssh || return 1
