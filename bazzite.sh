@@ -2178,7 +2178,11 @@ install_codex_cli() {
     print_success "Codex CLI installed/updated (${version_output})."
 
     if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
-        print_debug "Codex loaded its configuration and is signed in."
+        if grep -q 'API key' <<< "${login_output}"; then
+            print_warning "Codex is signed in with a stored API key, not ChatGPT. Run 'codex login' once, or 'codex login --device-auth' over SSH, to use ChatGPT."
+        else
+            print_debug "Codex loaded its configuration and is signed in."
+        fi
         return 0
     else
         login_status=$?
@@ -9741,7 +9745,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 219 | Last changed: Check Codex sign-in and config, and sync its hooks, MCP servers and pstack plugin"
+    echo -e "${GRAY}Version 220 | Last changed: Warn when Codex uses a stored API key instead of ChatGPT"
 
     if ! acquire_setup_lock; then
         return 1

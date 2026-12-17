@@ -72,6 +72,7 @@ if [ "$*" = '--version' ]; then echo codex-cli 9.9.9; exit 0; fi
 [ "$CODEX_HOME" = "$TEST_EXPECTED_CODEX_HOME" ] || { echo "wrong CODEX_HOME $CODEX_HOME"; exit 65; }
 case "${TEST_LOGIN:-signed-in}" in
     signed-in) echo 'Logged in using ChatGPT' ;;
+    api-key) echo 'API key configured - ***'; echo 'Authentication is checked when you send a request.' ;;
     signed-out) echo 'WARNING: proceeding, even though we could not create PATH aliases'; echo 'Not logged in'; exit 1 ;;
     bad-config) echo 'Error loading configuration: /codex/config.toml:3:23: invalid type: string "ghp_SECRETVALUE", expected f64'; exit 1 ;;
     crash) echo 'thread main panicked' >&2; exit 101 ;;
@@ -245,6 +246,15 @@ claude_code_run_safely() {
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('DEBUG: Codex loaded its configuration and is signed in.', result.stdout)
                     self.assertNotIn('not signed in', result.stdout)
+
+    def test_stored_api_key_warns_to_sign_in_with_chatgpt(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.invoke(script, login='api-key')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("WARNING: Codex is signed in with a stored API key, not ChatGPT. Run 'codex login' once, "
+                              "or 'codex login --device-auth' over SSH, to use ChatGPT.", result.stdout)
+                self.assertNotIn('signed in.', result.stdout.replace('not signed in', ''))
 
     def test_signed_out_codex_installs_and_names_the_login_command(self):
         for script in SCRIPTS:

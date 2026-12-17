@@ -2584,7 +2584,11 @@ install_codex_cli() {
     print_success "Codex CLI installed/updated (${version_output})."
 
     if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
-        print_debug "Codex loaded its configuration and is signed in."
+        if grep -q 'API key' <<< "${login_output}"; then
+            print_warning "Codex is signed in with a stored API key, not ChatGPT. Run 'codex login' once, or 'codex login --device-auth' over SSH, to use ChatGPT."
+        else
+            print_debug "Codex loaded its configuration and is signed in."
+        fi
         return 0
     else
         login_status=$?
@@ -10780,7 +10784,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 351 | Last changed: Install Codex CLI on macOS again, check its sign-in and config, and sync its hooks, MCP servers and pstack plugin${NC}"
+    echo -e "${GRAY}Version 352 | Last changed: Warn when Codex uses a stored API key instead of ChatGPT${NC}"
 
     if ! acquire_setup_lock; then
         return 1
