@@ -65,6 +65,7 @@ for file in "${bash_setup_scripts[@]}"; do
     assert_contains "${file}" 'bun remove -g @openai/codex' 'legacy Bun Codex cleanup'
     assert_contains "${file}" '(codex|native_path).* --version 2> "\$\{probe_stderr\}"' 'Codex CLI no-Node smoke test'
     assert_order "${file}" "${codex_call}" '^[[:space:]]+remove_rtk_resources[[:space:]]+\|\|[[:space:]]+return 1$' 'Codex CLI installed before retired RTK cleanup'
+    assert_order "${file}" '^[[:space:]]+setup_pi_companion_packages \|\| ' '^[[:space:]]+refresh_codex_pstack_plugin \|\| _setup_had_errors=1$' 'Codex pstack plugin refreshed after Pi updates pstack'
     assert_contains "${file}" '^setup_pi_claude_bridge\(\)' 'Pi Claude bridge setup function'
     assert_contains "${file}" '_package="git:github.com/scowalt/pi-claude-bridge"' 'Pi Claude bridge fork source'
     assert_contains "${file}" '_legacy_package="npm:pi-claude-bridge"' 'upstream Pi Claude bridge cleanup'

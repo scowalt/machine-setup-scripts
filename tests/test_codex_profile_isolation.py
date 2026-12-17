@@ -73,7 +73,7 @@ if [ "$*" = '--version' ]; then echo codex-cli 9.9.9; exit 0; fi
 case "${TEST_LOGIN:-signed-in}" in
     signed-in) echo 'Logged in using ChatGPT' ;;
     signed-out) echo 'WARNING: proceeding, even though we could not create PATH aliases'; echo 'Not logged in'; exit 1 ;;
-    bad-config) echo 'Error loading configuration: /codex/config.toml:1:16: unclosed array, expected `]`'; exit 1 ;;
+    bad-config) echo 'Error loading configuration: /codex/config.toml:3:23: invalid type: string "ghp_SECRETVALUE", expected f64'; exit 1 ;;
     crash) echo 'thread main panicked' >&2; exit 101 ;;
 esac
 ''')
@@ -255,20 +255,21 @@ claude_code_run_safely() {
                 self.assertIn("WARNING: Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH.",
                               result.stdout)
 
-    def test_config_codex_cannot_load_fails_setup_with_its_diagnostic(self):
+    def test_config_codex_cannot_load_fails_setup_without_echoing_its_values(self):
         for script in SCRIPTS:
             with self.subTest(script=script):
                 result = self.invoke(script, login='bad-config')
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Codex could not load its configuration (exit code 1): Error loading configuration: '
-                              '/codex/config.toml:1:16: unclosed array', result.stderr)
+                self.assertIn("Codex could not load its configuration at /codex/config.toml:3:23. Run 'codex doctor' to see why.",
+                              result.stderr)
+                self.assertNotIn('SECRETVALUE', result.stdout + result.stderr)
 
     def test_unexplained_login_status_failure_fails_setup(self):
         for script in SCRIPTS:
             with self.subTest(script=script):
                 result = self.invoke(script, login='crash')
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Codex could not load its configuration (exit code 101): no diagnostic', result.stderr)
+                self.assertIn("'codex login status' failed with exit code 101. Run 'codex doctor' to see why.", result.stderr)
 
     def test_failed_installer_preserves_profiles_and_cleans_temporary_home(self):
         for script in SCRIPTS:
@@ -350,6 +351,79 @@ node() {
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Codex parity sync failed', result.stderr)
                 self.assertNotIn('match the dotfiles', result.stdout)
+
+
+class CodexPstackPlugin(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='codex-pstack-test-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.calls = self.home / 'calls'
+
+    def run_refresh(self, script, codex=True, checkout=True, profile=None, fail_on=''):
+        agent = Path(profile) if profile else self.home / '.pi/agent'
+        self.pstack = agent / 'git/github.com/scowalt/pstack-claude'
+        if checkout:
+            (self.pstack / '.agents/plugins').mkdir(parents=True, exist_ok=True)
+            (self.pstack / '.agents/plugins/marketplace.json').write_text('{}\n')
+        if codex:
+            (self.home / '.local/bin').mkdir(parents=True, exist_ok=True)
+            binary = self.home / '.local/bin/codex'
+            binary.write_text('''#!/bin/sh
+stdin=tty
+[ -t 0 ] || stdin=$(cat)
+printf '%s stdin=[%s]\\n' "$*" "$stdin" >> "$TEST_CALLS"
+case "$*" in "$TEST_FAIL_ON"*) [ -n "$TEST_FAIL_ON" ] && exit 9 ;; esac
+echo noisy output
+''')
+            binary.chmod(0o700)
+        env = {'HOME': str(self.home), 'PATH': os.defpath, 'LC_ALL': 'C', 'TEST_CALLS': str(self.calls),
+               'TEST_FAIL_ON': fail_on}
+        if profile:
+            env['PI_CODING_AGENT_DIR'] = str(profile)
+        code = '''
+print_message() { :; }
+print_debug() { printf 'DEBUG: %s\\n' "$*"; }
+print_success() { printf '%s\\n' "$*"; }
+print_error() { printf '%s\\n' "$*" >&2; }
+''' + function(script, 'refresh_codex_pstack_plugin') + '\nrefresh_codex_pstack_plugin\n'
+        return subprocess.run(['bash', '--noprofile', '--norc', '-c', code], env=env, cwd=self.home,
+                              capture_output=True, text=True, timeout=10)
+
+    def calls_made(self):
+        return self.calls.read_text() if self.calls.exists() else ''
+
+    def test_adds_the_marketplace_then_reinstalls_the_plugin_from_pis_checkout(self):
+        for script in SCRIPTS:
+            for profile in (None, str(self.home / 'custom pi')):
+                with self.subTest(script=script, profile=profile):
+                    self.calls.unlink(missing_ok=True)
+                    result = self.run_refresh(script, profile=profile)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.calls_made(), f'plugin marketplace add {self.pstack} stdin=[]\n'
+                                                        'plugin add pstack@pstack-claude stdin=[]\n')
+                    self.assertEqual(result.stdout, "Codex's pstack plugin matches Pi's pstack checkout.\n")
+
+    def test_skips_without_codex_or_a_pstack_checkout(self):
+        for script in SCRIPTS:
+            for codex, checkout in ((False, True), (True, False)):
+                with self.subTest(script=script, codex=codex, checkout=checkout):
+                    self.temp.cleanup()
+                    self.home.mkdir()
+                    result = self.run_refresh(script, codex=codex, checkout=checkout)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.calls_made(), '')
+                    self.assertIn("DEBUG: Codex or Pi's pstack checkout is missing", result.stdout)
+
+    def test_failed_marketplace_or_plugin_add_fails_setup(self):
+        for script in SCRIPTS:
+            for step, calls in (('plugin marketplace', 1), ('plugin add', 2)):
+                with self.subTest(script=script, step=step):
+                    self.calls.unlink(missing_ok=True)
+                    result = self.run_refresh(script, fail_on=step)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(len(self.calls_made().splitlines()), calls)
+                    self.assertIn("Failed to refresh Codex's pstack plugin", result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

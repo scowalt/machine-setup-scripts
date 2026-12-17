@@ -2666,8 +2666,12 @@ install_codex_cli() {
         print_warning "Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH."
         return 0
     fi
-    config_error=$(grep -m 1 '^Error loading configuration' <<< "${login_output}" || true)
-    print_error "Codex could not load its configuration (exit code ${login_status}): ${config_error:-no diagnostic}"
+    config_error=$(sed -n -E 's/^Error loading configuration: (.*:[0-9]+:[0-9]+): .*/\1/p' <<< "${login_output}" | head -n 1)
+    if [[ -n "${config_error}" ]]; then
+        print_error "Codex could not load its configuration at ${config_error}. Run 'codex doctor' to see why."
+    else
+        print_error "'codex login status' failed with exit code ${login_status}. Run 'codex doctor' to see why."
+    fi
     return 1
 }
 
@@ -2688,6 +2692,23 @@ apply_codex_parity() {
         return 1
     fi
     print_success "Codex hooks and MCP servers match the dotfiles."
+}
+
+refresh_codex_pstack_plugin() {
+    local codex="${HOME}/.local/bin/codex"
+    local pstack="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/git/github.com/scowalt/pstack-claude"
+
+    if [[ ! -x "${codex}" || ! -f "${pstack}/.agents/plugins/marketplace.json" ]]; then
+        print_debug "Codex or Pi's pstack checkout is missing; skipping Codex's pstack plugin."
+        return 0
+    fi
+    print_message "Refreshing Codex's pstack plugin from Pi's pstack checkout..."
+    if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null ||
+        ! "${codex}" plugin add pstack@pstack-claude < /dev/null > /dev/null; then
+        print_error "Failed to refresh Codex's pstack plugin from ${pstack}."
+        return 1
+    fi
+    print_success "Codex's pstack plugin matches Pi's pstack checkout."
 }
 
 install_ntn_cli() {
@@ -10232,7 +10253,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🍓 Raspberry Pi Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 319 | Last changed: Check Codex sign-in and config, and sync Codex hooks and MCP servers"
+    echo -e "${GRAY}Version 319 | Last changed: Check Codex sign-in and config, and sync its hooks, MCP servers and pstack plugin"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10291,11 +10312,6 @@ run_setup_tasks() {
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
     install_opencode_cli || _setup_had_errors=1
-    if install_codex_cli; then
-        apply_codex_parity || _setup_had_errors=1
-    else
-        _setup_had_errors=1
-    fi
     install_portless_cli
     install_ntn_cli
     print_debug "bb desktop is owner-managed; existing applications and forks are untouched."
@@ -10327,6 +10343,11 @@ run_setup_tasks() {
         print_warning "Skipping dotfiles management - no access to repository."
     fi
 
+    if install_codex_cli; then
+        apply_codex_parity || _setup_had_errors=1
+    else
+        _setup_had_errors=1
+    fi
     if setup_has_agent_ide bb; then
         setup_bb_machine pi || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
         refresh_bb_plugins ready || _setup_had_errors=1
@@ -10397,6 +10418,7 @@ run_setup_tasks() {
         _setup_had_errors=1
     fi
 
+    refresh_codex_pstack_plugin || _setup_had_errors=1
     if ! remove_simple_english_skill; then
         _setup_had_errors=1
     fi
