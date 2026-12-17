@@ -2682,8 +2682,8 @@ install_codex_cli() {
 apply_codex_parity() {
     local parity="${HOME}/.agents/codex/parity.mjs"
 
-    if [[ ! -f "${parity}" ]]; then
-        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+    if [[ ! -x "${HOME}/.local/bin/codex" || ! -f "${parity}" ]]; then
+        print_debug "Codex or the dotfiles' Codex parity script is missing; skipping Codex hook trust and MCP sync."
         return 0
     fi
     if ! ensure_shared_node_runtime; then
@@ -10268,7 +10268,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🍓 Raspberry Pi Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 320 | Last changed: Warn when Codex uses a stored API key instead of ChatGPT"
+    echo -e "${GRAY}Version 320 | Last changed: Warn on a stored Codex API key and sync Codex parity after the pstack plugin add"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10358,11 +10358,7 @@ run_setup_tasks() {
         print_warning "Skipping dotfiles management - no access to repository."
     fi
 
-    if install_codex_cli; then
-        apply_codex_parity || _setup_had_errors=1
-    else
-        _setup_had_errors=1
-    fi
+    install_codex_cli || _setup_had_errors=1
     if setup_has_agent_ide bb; then
         setup_bb_machine pi || { print_error 'BB machine preparation incomplete; existing BB state was preserved.'; _setup_had_errors=1; }
         refresh_bb_plugins ready || _setup_had_errors=1
@@ -10434,6 +10430,7 @@ run_setup_tasks() {
     fi
 
     refresh_codex_pstack_plugin || _setup_had_errors=1
+    apply_codex_parity || _setup_had_errors=1
     if ! remove_simple_english_skill; then
         _setup_had_errors=1
     fi

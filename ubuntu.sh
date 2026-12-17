@@ -2494,8 +2494,8 @@ install_codex_cli() {
 apply_codex_parity() {
     local parity="${HOME}/.agents/codex/parity.mjs"
 
-    if [[ ! -f "${parity}" ]]; then
-        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+    if [[ ! -x "${HOME}/.local/bin/codex" || ! -f "${parity}" ]]; then
+        print_debug "Codex or the dotfiles' Codex parity script is missing; skipping Codex hook trust and MCP sync."
         return 0
     fi
     if ! ensure_shared_node_runtime; then
@@ -11668,7 +11668,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 391 | Last changed: Warn when Codex uses a stored API key instead of ChatGPT"
+    echo -e "${GRAY}Version 391 | Last changed: Warn on a stored Codex API key and sync Codex parity after the pstack plugin add"
 
     if ! acquire_setup_lock; then
         return 1
@@ -11812,11 +11812,7 @@ HELPER_EOF
     install_claude_code
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
-    if install_codex_cli; then
-        apply_codex_parity || _setup_had_errors=1
-    else
-        _setup_had_errors=1
-    fi
+    install_codex_cli || _setup_had_errors=1
     install_portless_cli
     install_ntn_cli
     install_vicinae || _setup_had_errors=1
@@ -11916,6 +11912,7 @@ HELPER_EOF
     fi
 
     refresh_codex_pstack_plugin || _setup_had_errors=1
+    apply_codex_parity || _setup_had_errors=1
     if ! remove_simple_english_skill; then
         _setup_had_errors=1
     fi

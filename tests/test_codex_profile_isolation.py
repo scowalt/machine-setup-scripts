@@ -302,7 +302,11 @@ class CodexParity(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.calls = self.home / 'calls'
 
-    def run_parity(self, script, parity=True, node_ready=True, node_status=0):
+    def run_parity(self, script, parity=True, node_ready=True, node_status=0, codex=True):
+        if codex:
+            (self.home / '.local/bin').mkdir(parents=True, exist_ok=True)
+            (self.home / '.local/bin/codex').write_text('#!/bin/sh\nexit 0\n')
+            (self.home / '.local/bin/codex').chmod(0o700)
         if parity:
             (self.home / '.agents/codex').mkdir(parents=True, exist_ok=True)
             (self.home / '.agents/codex/parity.mjs').write_text('// dotfiles parity\n')
@@ -337,13 +341,16 @@ node() {
                                  f'ensure-node\nnode {self.home}/.agents/codex/parity.mjs --write stdin=[]\n')
                 self.assertIn('Codex hooks and MCP servers match the dotfiles.', result.stdout)
 
-    def test_skips_quietly_when_the_dotfiles_have_no_parity_script(self):
+    def test_skips_quietly_without_codex_or_the_parity_script(self):
         for script in SCRIPTS:
-            with self.subTest(script=script):
-                result = self.run_parity(script, parity=False)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(self.calls_made(), '')
-                self.assertIn('DEBUG: The dotfiles have no Codex parity script', result.stdout)
+            for codex, parity in ((True, False), (False, True)):
+                with self.subTest(script=script, codex=codex, parity=parity):
+                    self.temp.cleanup()
+                    self.home.mkdir()
+                    result = self.run_parity(script, parity=parity, codex=codex)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.calls_made(), '')
+                    self.assertIn("DEBUG: Codex or the dotfiles' Codex parity script is missing", result.stdout)
 
     def test_missing_node_fails_without_running_the_script(self):
         for script in SCRIPTS:
