@@ -2514,9 +2514,20 @@ refresh_codex_pstack_plugin() {
         print_debug "Codex or Pi's pstack checkout is missing; skipping Codex's pstack plugin."
         return 0
     fi
+    if ! pstack=$(CDPATH='' cd -- "${pstack}" && pwd -P); then
+        print_error "Cannot resolve Pi's pstack checkout."
+        return 1
+    fi
     print_message "Refreshing Codex's pstack plugin from Pi's pstack checkout..."
-    if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null ||
-        ! "${codex}" plugin add pstack@pstack-claude < /dev/null > /dev/null; then
+    if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null 2>&1; then
+        print_debug "Codex lists pstack-claude from another source; re-adding it from ${pstack}."
+        "${codex}" plugin marketplace remove pstack-claude < /dev/null > /dev/null || true
+        if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null; then
+            print_error "Failed to add Pi's pstack checkout to Codex as a plugin marketplace."
+            return 1
+        fi
+    fi
+    if ! "${codex}" plugin add pstack@pstack-claude < /dev/null > /dev/null; then
         print_error "Failed to refresh Codex's pstack plugin from ${pstack}."
         return 1
     fi

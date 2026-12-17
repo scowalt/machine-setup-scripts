@@ -360,7 +360,7 @@ class CodexPstackPlugin(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.calls = self.home / 'calls'
 
-    def run_refresh(self, script, codex=True, checkout=True, profile=None, fail_on=''):
+    def run_refresh(self, script, codex=True, checkout=True, profile=None, fail_on='', fail_once=False):
         agent = Path(profile) if profile else self.home / '.pi/agent'
         self.pstack = agent / 'git/github.com/scowalt/pstack-claude'
         if checkout:
@@ -373,12 +373,17 @@ class CodexPstackPlugin(unittest.TestCase):
 stdin=tty
 [ -t 0 ] || stdin=$(cat)
 printf '%s stdin=[%s]\\n' "$*" "$stdin" >> "$TEST_CALLS"
-case "$*" in "$TEST_FAIL_ON"*) [ -n "$TEST_FAIL_ON" ] && exit 9 ;; esac
+if [ -n "$TEST_FAIL_ON" ]; then
+    case "$*" in "$TEST_FAIL_ON"*)
+        if [ "$TEST_FAIL_ONCE" != 1 ] || [ ! -e "$TEST_CALLS.failed" ]; then : > "$TEST_CALLS.failed"; exit 9; fi ;;
+    esac
+fi
 echo noisy output
 ''')
             binary.chmod(0o700)
         env = {'HOME': str(self.home), 'PATH': os.defpath, 'LC_ALL': 'C', 'TEST_CALLS': str(self.calls),
-               'TEST_FAIL_ON': fail_on}
+               'TEST_FAIL_ON': fail_on, 'TEST_FAIL_ONCE': '1' if fail_once else '0'}
+        Path(str(self.calls) + '.failed').unlink(missing_ok=True)
         if profile:
             env['PI_CODING_AGENT_DIR'] = str(profile)
         code = '''
@@ -415,15 +420,27 @@ print_error() { printf '%s\\n' "$*" >&2; }
                     self.assertEqual(self.calls_made(), '')
                     self.assertIn("DEBUG: Codex or Pi's pstack checkout is missing", result.stdout)
 
+    def test_marketplace_from_another_source_is_replaced_with_pis_checkout(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_refresh(script, fail_on='plugin marketplace add', fail_once=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.calls_made(), f'plugin marketplace add {self.pstack} stdin=[]\n'
+                                                    'plugin marketplace remove pstack-claude stdin=[]\n'
+                                                    f'plugin marketplace add {self.pstack} stdin=[]\n'
+                                                    'plugin add pstack@pstack-claude stdin=[]\n')
+
     def test_failed_marketplace_or_plugin_add_fails_setup(self):
         for script in SCRIPTS:
-            for step, calls in (('plugin marketplace', 1), ('plugin add', 2)):
+            for step, calls, error in (('plugin marketplace add', 3, "Failed to add Pi's pstack checkout"),
+                                       ('plugin add', 2, "Failed to refresh Codex's pstack plugin")):
                 with self.subTest(script=script, step=step):
                     self.calls.unlink(missing_ok=True)
                     result = self.run_refresh(script, fail_on=step)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(len(self.calls_made().splitlines()), calls)
-                    self.assertIn("Failed to refresh Codex's pstack plugin", result.stderr)
+                    self.assertIn(error, result.stderr)
 
 if __name__ == '__main__':
     unittest.main()
