@@ -2178,7 +2178,11 @@ install_codex_cli() {
     print_success "Codex CLI installed/updated (${version_output})."
 
     if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
-        print_debug "Codex loaded its configuration and is signed in."
+        if grep -q 'API key' <<< "${login_output}"; then
+            print_warning "Codex is signed in with a stored API key, not ChatGPT. Run 'codex login' once, or 'codex login --device-auth' over SSH, to use ChatGPT."
+        else
+            print_debug "Codex loaded its configuration and is signed in."
+        fi
         return 0
     else
         login_status=$?
@@ -2199,8 +2203,8 @@ install_codex_cli() {
 apply_codex_parity() {
     local parity="${HOME}/.agents/codex/parity.mjs"
 
-    if [[ ! -f "${parity}" ]]; then
-        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+    if [[ ! -x "${HOME}/.local/bin/codex" || ! -f "${parity}" ]]; then
+        print_debug "Codex or the dotfiles' Codex parity script is missing; skipping Codex hook trust and MCP sync."
         return 0
     fi
     if ! ensure_shared_node_runtime; then
@@ -9741,7 +9745,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 219 | Last changed: Check Codex sign-in and config, and sync its hooks, MCP servers and pstack plugin"
+    echo -e "${GRAY}Version 220 | Last changed: Warn on a stored Codex API key and sync Codex parity after the pstack plugin add"
 
     if ! acquire_setup_lock; then
         return 1
@@ -9859,11 +9863,7 @@ HELPER_EOF
     install_claude_code
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
-    if install_codex_cli; then
-        apply_codex_parity || _setup_had_errors=1
-    else
-        _setup_had_errors=1
-    fi
+    install_codex_cli || _setup_had_errors=1
     install_portless_cli
     install_ntn_cli
     install_vicinae || _setup_had_errors=1
@@ -9934,6 +9934,7 @@ HELPER_EOF
     fi
 
     refresh_codex_pstack_plugin || _setup_had_errors=1
+    apply_codex_parity || _setup_had_errors=1
     remove_simple_english_skill || _setup_had_errors=1
     remove_show_me_skill || _setup_had_errors=1
     remove_pr_lens_skill || _setup_had_errors=1

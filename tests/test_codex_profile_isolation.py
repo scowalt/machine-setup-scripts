@@ -72,6 +72,7 @@ if [ "$*" = '--version' ]; then echo codex-cli 9.9.9; exit 0; fi
 [ "$CODEX_HOME" = "$TEST_EXPECTED_CODEX_HOME" ] || { echo "wrong CODEX_HOME $CODEX_HOME"; exit 65; }
 case "${TEST_LOGIN:-signed-in}" in
     signed-in) echo 'Logged in using ChatGPT' ;;
+    api-key) echo 'API key configured - ***'; echo 'Authentication is checked when you send a request.' ;;
     signed-out) echo 'WARNING: proceeding, even though we could not create PATH aliases'; echo 'Not logged in'; exit 1 ;;
     bad-config) echo 'Error loading configuration: /codex/config.toml:3:23: invalid type: string "ghp_SECRETVALUE", expected f64'; exit 1 ;;
     crash) echo 'thread main panicked' >&2; exit 101 ;;
@@ -246,6 +247,15 @@ claude_code_run_safely() {
                     self.assertIn('DEBUG: Codex loaded its configuration and is signed in.', result.stdout)
                     self.assertNotIn('not signed in', result.stdout)
 
+    def test_stored_api_key_warns_to_sign_in_with_chatgpt(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.invoke(script, login='api-key')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("WARNING: Codex is signed in with a stored API key, not ChatGPT. Run 'codex login' once, "
+                              "or 'codex login --device-auth' over SSH, to use ChatGPT.", result.stdout)
+                self.assertNotIn('signed in.', result.stdout.replace('not signed in', ''))
+
     def test_signed_out_codex_installs_and_names_the_login_command(self):
         for script in SCRIPTS:
             with self.subTest(script=script):
@@ -292,7 +302,11 @@ class CodexParity(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.calls = self.home / 'calls'
 
-    def run_parity(self, script, parity=True, node_ready=True, node_status=0):
+    def run_parity(self, script, parity=True, node_ready=True, node_status=0, codex=True):
+        if codex:
+            (self.home / '.local/bin').mkdir(parents=True, exist_ok=True)
+            (self.home / '.local/bin/codex').write_text('#!/bin/sh\nexit 0\n')
+            (self.home / '.local/bin/codex').chmod(0o700)
         if parity:
             (self.home / '.agents/codex').mkdir(parents=True, exist_ok=True)
             (self.home / '.agents/codex/parity.mjs').write_text('// dotfiles parity\n')
@@ -327,13 +341,16 @@ node() {
                                  f'ensure-node\nnode {self.home}/.agents/codex/parity.mjs --write stdin=[]\n')
                 self.assertIn('Codex hooks and MCP servers match the dotfiles.', result.stdout)
 
-    def test_skips_quietly_when_the_dotfiles_have_no_parity_script(self):
+    def test_skips_quietly_without_codex_or_the_parity_script(self):
         for script in SCRIPTS:
-            with self.subTest(script=script):
-                result = self.run_parity(script, parity=False)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(self.calls_made(), '')
-                self.assertIn('DEBUG: The dotfiles have no Codex parity script', result.stdout)
+            for codex, parity in ((True, False), (False, True)):
+                with self.subTest(script=script, codex=codex, parity=parity):
+                    self.temp.cleanup()
+                    self.home.mkdir()
+                    result = self.run_parity(script, parity=parity, codex=codex)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.calls_made(), '')
+                    self.assertIn("DEBUG: Codex or the dotfiles' Codex parity script is missing", result.stdout)
 
     def test_missing_node_fails_without_running_the_script(self):
         for script in SCRIPTS:

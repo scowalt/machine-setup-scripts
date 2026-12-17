@@ -609,7 +609,7 @@ fi
 
 assert_contains bazzite.sh 'command -v usermod' 'Bazzite usermod shell fallback'
 assert_contains bazzite.sh 'getent passwd.*user_name' 'Bazzite post-change shell verification'
-assert_contains bazzite.sh '^[[:space:]]+if install_codex_cli; then$' 'Codex main wiring'
+assert_contains bazzite.sh '^[[:space:]]+install_codex_cli \|\| _setup_had_errors=1$' 'Codex main wiring'
 assert_contains bazzite.sh 'verify_fish_development_tools \|\| return 1' 'fresh Fish toolchain verification'
 assert_contains bazzite.sh 'Fresh Fish login smoke test failed for Node.js, Pi, or Codex' 'fresh-shell smoke diagnosis'
 assert_contains bazzite.sh "printf '\\\\n%b%b✨ Setup complete!%b" 'interpreted ANSI completion output'
