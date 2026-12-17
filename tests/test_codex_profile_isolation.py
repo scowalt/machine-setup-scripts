@@ -8,7 +8,7 @@ import unittest
 from extract_setup_fixture import validate_function
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ('ubuntu.sh', 'wsl.sh', 'pi.sh', 'bazzite.sh')
+SCRIPTS = ('mac.sh', 'ubuntu.sh', 'wsl.sh', 'pi.sh', 'bazzite.sh')
 PROFILES = ('.profile', '.bashrc', '.bash_profile', '.zshrc', '.zprofile')
 CLEANUP_WARNING = 'WARNING: Could not safely inspect old Codex releases; skipped remaining cleanup.'
 CLEANUP_DEFERRAL = 'Codex deferred optional old-release cleanup; remaining releases were retained.'
@@ -58,29 +58,43 @@ printf '%s' "${TEST_STDERR:-}" >&2
 bin="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
 data="${CODEX_HOME:-$HOME/.codex}"
 mkdir -p "$bin" "$data/packages/standalone"
-printf '#!/bin/sh\\necho codex-cli 9.9.9\\n' > "$bin/codex"
+cp "$TEST_CODEX" "$bin/codex"
 chmod 700 "$bin/codex"
 case "${TEST_BINARY:-working}" in
     missing) rm "$bin/codex" ;;
     broken) printf '#!/bin/sh\\necho codex: probe failure >&2\\nexit 17\\n' > "$bin/codex" ;;
 esac
 ''')
+        self.codex = self.root / 'codex'
+        self.codex.write_text('''#!/bin/sh
+if [ "$*" = '--version' ]; then echo codex-cli 9.9.9; exit 0; fi
+[ "$*" = 'login status' ] || exit 64
+[ "$CODEX_HOME" = "$TEST_EXPECTED_CODEX_HOME" ] || { echo "wrong CODEX_HOME $CODEX_HOME"; exit 65; }
+case "${TEST_LOGIN:-signed-in}" in
+    signed-in) echo 'Logged in using ChatGPT' ;;
+    signed-out) echo 'WARNING: proceeding, even though we could not create PATH aliases'; echo 'Not logged in'; exit 1 ;;
+    bad-config) echo 'Error loading configuration: /codex/config.toml:1:16: unclosed array, expected `]`'; exit 1 ;;
+    crash) echo 'thread main panicked' >&2; exit 101 ;;
+esac
+''')
 
-    def invoke(self, script, custom=False, fail=False, stderr='', status=None, binary='working', block_stderr=False, brew=None):
+    def invoke(self, script, custom=False, fail=False, stderr='', status=None, binary='working', block_stderr=False, brew=None, login='signed-in'):
         env = {'HOME': str(self.home), 'PATH': os.defpath, 'LC_ALL': 'C',
                'TEST_INSTALLER': str(self.installer), 'TEST_CAPTURE': str(self.root / 'installer-home'),
                'TEST_STATUS': str(status if status is not None else (42 if fail else 0)),
                'TEST_STDERR': stderr, 'TEST_BINARY': binary,
                'TEST_BLOCK_STDERR': '1' if block_stderr else '0', 'TMPDIR': str(self.root),
-               'TEST_BREW': brew or '', 'TEST_BREW_LOG': str(self.root / 'brew.log')}
+               'TEST_BREW': brew or '', 'TEST_BREW_LOG': str(self.root / 'brew.log'),
+               'TEST_CODEX': str(self.codex), 'TEST_LOGIN': login, 'TEST_EXPECTED_CODEX_HOME': ''}
         if custom:
-            env['CODEX_HOME'] = str(self.home / 'custom codex')
+            env['CODEX_HOME'] = env['TEST_EXPECTED_CODEX_HOME'] = str(self.home / 'custom codex')
         code = '''
 umask 022
 print_message() { :; }
 print_debug() { printf 'DEBUG: %s\\n' "$*"; }
 print_success() { printf '%s\\n' "$*"; }
 print_error() { printf '%s\\n' "$*" >&2; }
+print_warning() { printf 'WARNING: %s\\n' "$*"; }
 bun() { :; }
 ''' + (BREW_FIXTURE if brew else '') + '''claude_code_trusted_curl() { printf /fixture-curl; }
 claude_code_run_safely() {
@@ -223,6 +237,39 @@ claude_code_run_safely() {
                 self.assertFalse((self.root / 'installer-home').exists())
                 self.assertNotIn('Codex CLI installed/updated', result.stdout)
 
+    def test_signed_in_codex_reports_no_sign_in_warning(self):
+        for script in SCRIPTS:
+            for custom in (False, True):
+                with self.subTest(script=script, custom=custom):
+                    result = self.invoke(script, custom=custom)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('DEBUG: Codex loaded its configuration and is signed in.', result.stdout)
+                    self.assertNotIn('not signed in', result.stdout)
+
+    def test_signed_out_codex_installs_and_names_the_login_command(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.invoke(script, login='signed-out')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('Codex CLI installed/updated (codex-cli 9.9.9)', result.stdout)
+                self.assertIn("WARNING: Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH.",
+                              result.stdout)
+
+    def test_config_codex_cannot_load_fails_setup_with_its_diagnostic(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.invoke(script, login='bad-config')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Codex could not load its configuration (exit code 1): Error loading configuration: '
+                              '/codex/config.toml:1:16: unclosed array', result.stderr)
+
+    def test_unexplained_login_status_failure_fails_setup(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.invoke(script, login='crash')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Codex could not load its configuration (exit code 101): no diagnostic', result.stderr)
+
     def test_failed_installer_preserves_profiles_and_cleans_temporary_home(self):
         for script in SCRIPTS:
             with self.subTest(script=script):
@@ -235,6 +282,74 @@ claude_code_run_safely() {
                 self.assertTrue(all(not (self.home / p).exists() for p in PROFILES if p != '.profile'))
                 self.assertFalse(Path((self.root / 'installer-home').read_text().strip()).exists())
 
+
+
+class CodexParity(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='codex-parity-test-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.calls = self.home / 'calls'
+
+    def run_parity(self, script, parity=True, node_ready=True, node_status=0):
+        if parity:
+            (self.home / '.agents/codex').mkdir(parents=True, exist_ok=True)
+            (self.home / '.agents/codex/parity.mjs').write_text('// dotfiles parity\n')
+        env = {'HOME': str(self.home), 'PATH': os.defpath, 'LC_ALL': 'C', 'TEST_CALLS': str(self.calls),
+               'TEST_NODE_READY': '1' if node_ready else '0', 'TEST_NODE_STATUS': str(node_status)}
+        code = '''
+print_message() { :; }
+print_debug() { printf 'DEBUG: %s\\n' "$*"; }
+print_success() { printf '%s\\n' "$*"; }
+print_error() { printf '%s\\n' "$*" >&2; }
+ensure_shared_node_runtime() { printf 'ensure-node\\n' >> "$TEST_CALLS"; [[ "$TEST_NODE_READY" == 1 ]]; }
+node() {
+    local stdin=tty
+    [[ -t 0 ]] || stdin=$(cat)
+    printf 'node %s stdin=[%s]\\n' "$*" "${stdin}" >> "$TEST_CALLS"
+    return "$TEST_NODE_STATUS"
+}
+''' + function(script, 'apply_codex_parity') + '\napply_codex_parity\n'
+        return subprocess.run(['bash', '--noprofile', '--norc', '-c', code], env=env, cwd=self.home,
+                              capture_output=True, text=True, timeout=10)
+
+    def calls_made(self):
+        return self.calls.read_text() if self.calls.exists() else ''
+
+    def test_runs_the_dotfiles_parity_script_with_the_shared_node(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_parity(script)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.calls_made(),
+                                 f'ensure-node\nnode {self.home}/.agents/codex/parity.mjs --write stdin=[]\n')
+                self.assertIn('Codex hooks and MCP servers match the dotfiles.', result.stdout)
+
+    def test_skips_quietly_when_the_dotfiles_have_no_parity_script(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.run_parity(script, parity=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.calls_made(), '')
+                self.assertIn('DEBUG: The dotfiles have no Codex parity script', result.stdout)
+
+    def test_missing_node_fails_without_running_the_script(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_parity(script, node_ready=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls_made(), 'ensure-node\n')
+                self.assertIn('Codex parity needs the shared Node runtime', result.stderr)
+
+    def test_failed_parity_script_fails_setup(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script):
+                result = self.run_parity(script, node_status=3)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Codex parity sync failed', result.stderr)
+                self.assertNotIn('match the dotfiles', result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

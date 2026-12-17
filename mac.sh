@@ -2472,6 +2472,151 @@ opencode_apt_upgrade_safe() {
 }
 : 'END_GENERATED_OPENCODE_CLI'
 
+install_codex_cli() {
+    local bun_packages=""
+    local curl_bin=""
+    local installer=""
+    local installer_home=""
+    local installer_line=""
+    local install_status=0
+    local native_path="${HOME}/.local/bin/codex"
+    local resolved_codex=""
+    local version_output=""
+    local probe_stderr=""
+    local probe_status=0
+    local safe_path=""
+    local login_output=""
+    local login_status=0
+    local config_error=""
+
+    print_message "Installing/updating Codex CLI..."
+
+    if command -v bun &> /dev/null; then
+        bun_packages=$(bun pm ls -g 2>/dev/null || true)
+        if grep -Fq "@openai/codex" <<< "${bun_packages}"; then
+            print_message "Removing Node-dependent Bun Codex package..."
+            if ! bun remove -g @openai/codex > /dev/null; then
+                print_error "Failed to remove Bun's @openai/codex package."
+                return 1
+            fi
+        fi
+    fi
+    if command -v brew &> /dev/null && brew list --cask codex &> /dev/null; then
+        print_message "Removing retired Homebrew Codex cask..."
+        if ! brew uninstall --cask codex > /dev/null; then
+            print_error "Failed to remove Homebrew's codex cask."
+            return 1
+        fi
+    fi
+    hash -r 2>/dev/null || true
+
+    if ! curl_bin=$(claude_code_trusted_curl); then
+        print_error "Trusted system curl not found. Cannot download the Codex installer."
+        return 1
+    fi
+
+    if ! installer_home=$(mktemp -d); then
+        print_error "Failed to create a temporary home for the Codex installer."
+        return 1
+    fi
+    installer="${installer_home}/install.sh"
+    if ! claude_code_run_safely "${curl_bin}" -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 -o "${installer}" "https://chatgpt.com/codex/install.sh"; then
+        rm -rf -- "${installer_home}"
+        print_error "Failed to download the Codex installer."
+        return 1
+    fi
+
+    chmod 700 "${installer}"
+    if ! (umask 077; : > "${installer_home}/stderr"); then
+        rm -rf -- "${installer_home}"
+        print_error "Failed to prepare Codex installer diagnostics."
+        return 1
+    fi
+    if claude_code_run_safely /usr/bin/env CODEX_NON_INTERACTIVE=1 \
+        HOME="${installer_home}" CODEX_INSTALL_DIR="${HOME}/.local/bin" \
+        CODEX_HOME="${CODEX_HOME:-${HOME}/.codex}" /bin/sh "${installer}" 2> "${installer_home}/stderr"; then
+        install_status=0
+    else
+        install_status=$?
+    fi
+    while IFS= read -r installer_line || [[ -n "${installer_line}" ]]; do
+        if [[ "${install_status}" -eq 0 && "${installer_line}" == "WARNING: Could not safely inspect old Codex releases; skipped remaining cleanup." ]]; then
+            print_debug "Codex deferred optional old-release cleanup; remaining releases were retained."
+        else
+            printf '%s\n' "${installer_line}" >&2
+        fi
+    done < "${installer_home}/stderr"
+    rm -rf -- "${installer_home}"
+    if [[ "${install_status}" -ne 0 ]]; then
+        print_error "Codex installer failed with exit code ${install_status}."
+        return 1
+    fi
+
+    export PATH="${HOME}/.local/bin:${PATH}"
+    hash -r 2>/dev/null || true
+    resolved_codex=$(command -v codex 2>/dev/null || true)
+    if [[ ! -x "${native_path}" ]]; then
+        print_error "Codex installer completed, but ${native_path} is missing."
+        return 1
+    fi
+    if [[ -z "${resolved_codex}" || ! "${resolved_codex}" -ef "${native_path}" ]]; then
+        print_error "Codex is shadowed by ${resolved_codex:-<missing>}; expected ${native_path}."
+        return 1
+    fi
+
+    safe_path="/nonexistent"
+    if ! probe_stderr=$(mktemp); then
+        print_error "Failed to prepare Codex smoke-test diagnostics."
+        return 1
+    fi
+    if version_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" --version 2> "${probe_stderr}"); then
+        probe_status=0
+    else
+        probe_status=$?
+    fi
+    if [[ "${probe_status}" -ne 0 || -z "${version_output}" ]]; then
+        tail -n 20 "${probe_stderr}" >&2
+        rm -f -- "${probe_stderr}"
+        print_error "Native Codex CLI smoke test failed without Node.js on PATH (exit code ${probe_status})."
+        return 1
+    fi
+    rm -f -- "${probe_stderr}"
+    print_success "Codex CLI installed/updated (${version_output})."
+
+    if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
+        print_debug "Codex loaded its configuration and is signed in."
+        return 0
+    else
+        login_status=$?
+    fi
+    if grep -Fxq 'Not logged in' <<< "${login_output}"; then
+        print_warning "Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH."
+        return 0
+    fi
+    config_error=$(grep -m 1 '^Error loading configuration' <<< "${login_output}" || true)
+    print_error "Codex could not load its configuration (exit code ${login_status}): ${config_error:-no diagnostic}"
+    return 1
+}
+
+apply_codex_parity() {
+    local parity="${HOME}/.agents/codex/parity.mjs"
+
+    if [[ ! -f "${parity}" ]]; then
+        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+        return 0
+    fi
+    if ! ensure_shared_node_runtime; then
+        print_error "Codex parity needs the shared Node runtime; Codex hooks and MCP servers were not synced."
+        return 1
+    fi
+    print_message "Syncing Codex hook trust and MCP servers from the dotfiles..."
+    if ! node "${parity}" --write < /dev/null; then
+        print_error "Codex parity sync failed; Codex hooks and MCP servers may not match the dotfiles."
+        return 1
+    fi
+    print_success "Codex hooks and MCP servers match the dotfiles."
+}
+
 install_ntn_cli() {
     local os
     local arch
@@ -10603,7 +10748,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 350 | Last changed: Stop installing the Doppler CLI${NC}"
+    echo -e "${GRAY}Version 351 | Last changed: Install Codex CLI on macOS again, check its sign-in and config, and sync its hooks and MCP servers${NC}"
 
     if ! acquire_setup_lock; then
         return 1
@@ -10748,6 +10893,11 @@ HELPER_EOF
     install_sfw || _setup_had_errors=1
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
+    if install_codex_cli; then
+        apply_codex_parity || _setup_had_errors=1
+    else
+        _setup_had_errors=1
+    fi
     install_portless_cli || _setup_had_errors=1
     install_rust_toolchain || _setup_had_errors=1
     install_metal_toolchain || _setup_had_errors=1

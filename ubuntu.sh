@@ -2370,6 +2370,9 @@ install_codex_cli() {
     local probe_stderr=""
     local probe_status=0
     local safe_path=""
+    local login_output=""
+    local login_status=0
+    local config_error=""
 
     print_message "Installing/updating Codex CLI..."
 
@@ -2463,8 +2466,40 @@ install_codex_cli() {
         return 1
     fi
     rm -f -- "${probe_stderr}"
-
     print_success "Codex CLI installed/updated (${version_output})."
+
+    if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
+        print_debug "Codex loaded its configuration and is signed in."
+        return 0
+    else
+        login_status=$?
+    fi
+    if grep -Fxq 'Not logged in' <<< "${login_output}"; then
+        print_warning "Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH."
+        return 0
+    fi
+    config_error=$(grep -m 1 '^Error loading configuration' <<< "${login_output}" || true)
+    print_error "Codex could not load its configuration (exit code ${login_status}): ${config_error:-no diagnostic}"
+    return 1
+}
+
+apply_codex_parity() {
+    local parity="${HOME}/.agents/codex/parity.mjs"
+
+    if [[ ! -f "${parity}" ]]; then
+        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+        return 0
+    fi
+    if ! ensure_shared_node_runtime; then
+        print_error "Codex parity needs the shared Node runtime; Codex hooks and MCP servers were not synced."
+        return 1
+    fi
+    print_message "Syncing Codex hook trust and MCP servers from the dotfiles..."
+    if ! node "${parity}" --write < /dev/null; then
+        print_error "Codex parity sync failed; Codex hooks and MCP servers may not match the dotfiles."
+        return 1
+    fi
+    print_success "Codex hooks and MCP servers match the dotfiles."
 }
 
 install_ntn_cli() {
@@ -11597,7 +11632,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 389 | Last changed: Stop installing the Doppler CLI"
+    echo -e "${GRAY}Version 390 | Last changed: Check Codex sign-in and config, and sync Codex hooks and MCP servers"
 
     if ! acquire_setup_lock; then
         return 1
@@ -11741,7 +11776,11 @@ HELPER_EOF
     install_claude_code
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
-    install_codex_cli
+    if install_codex_cli; then
+        apply_codex_parity || _setup_had_errors=1
+    else
+        _setup_had_errors=1
+    fi
     install_portless_cli
     install_ntn_cli
     install_vicinae || _setup_had_errors=1
