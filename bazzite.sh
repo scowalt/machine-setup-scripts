@@ -2079,6 +2079,9 @@ install_codex_cli() {
     local probe_stderr=""
     local probe_status=0
     local safe_path=""
+    local login_output=""
+    local login_status=0
+    local config_error=""
 
     print_message "Installing/updating Codex CLI..."
 
@@ -2172,8 +2175,72 @@ install_codex_cli() {
         return 1
     fi
     rm -f -- "${probe_stderr}"
-
     print_success "Codex CLI installed/updated (${version_output})."
+
+    if login_output=$(/usr/bin/env -u NODE_PATH -u NODE_OPTIONS HOME="${HOME}" PATH="${safe_path}" "${native_path}" login status 2>&1 < /dev/null); then
+        print_debug "Codex loaded its configuration and is signed in."
+        return 0
+    else
+        login_status=$?
+    fi
+    if grep -Fxq 'Not logged in' <<< "${login_output}"; then
+        print_warning "Codex is not signed in. Run 'codex login' once, or 'codex login --device-auth' over SSH."
+        return 0
+    fi
+    config_error=$(sed -n -E 's/^Error loading configuration: (.*:[0-9]+:[0-9]+): .*/\1/p' <<< "${login_output}" | head -n 1)
+    if [[ -n "${config_error}" ]]; then
+        print_error "Codex could not load its configuration at ${config_error}. Run 'codex doctor' to see why."
+    else
+        print_error "'codex login status' failed with exit code ${login_status}. Run 'codex doctor' to see why."
+    fi
+    return 1
+}
+
+apply_codex_parity() {
+    local parity="${HOME}/.agents/codex/parity.mjs"
+
+    if [[ ! -f "${parity}" ]]; then
+        print_debug "The dotfiles have no Codex parity script; skipping Codex hook trust and MCP sync."
+        return 0
+    fi
+    if ! ensure_shared_node_runtime; then
+        print_error "Codex parity needs the shared Node runtime; Codex hooks and MCP servers were not synced."
+        return 1
+    fi
+    print_message "Syncing Codex hook trust and MCP servers from the dotfiles..."
+    if ! node "${parity}" --write < /dev/null; then
+        print_error "Codex parity sync failed; Codex hooks and MCP servers may not match the dotfiles."
+        return 1
+    fi
+    print_success "Codex hooks and MCP servers match the dotfiles."
+}
+
+refresh_codex_pstack_plugin() {
+    local codex="${HOME}/.local/bin/codex"
+    local pstack="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/git/github.com/scowalt/pstack-claude"
+
+    if [[ ! -x "${codex}" || ! -f "${pstack}/.agents/plugins/marketplace.json" ]]; then
+        print_debug "Codex or Pi's pstack checkout is missing; skipping Codex's pstack plugin."
+        return 0
+    fi
+    if ! pstack=$(CDPATH='' cd -- "${pstack}" && pwd -P); then
+        print_error "Cannot resolve Pi's pstack checkout."
+        return 1
+    fi
+    print_message "Refreshing Codex's pstack plugin from Pi's pstack checkout..."
+    if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null 2>&1; then
+        print_debug "Codex lists pstack-claude from another source; re-adding it from ${pstack}."
+        "${codex}" plugin marketplace remove pstack-claude < /dev/null > /dev/null || true
+        if ! "${codex}" plugin marketplace add "${pstack}" < /dev/null > /dev/null; then
+            print_error "Failed to add Pi's pstack checkout to Codex as a plugin marketplace."
+            return 1
+        fi
+    fi
+    if ! "${codex}" plugin add pstack@pstack-claude < /dev/null > /dev/null; then
+        print_error "Failed to refresh Codex's pstack plugin from ${pstack}."
+        return 1
+    fi
+    print_success "Codex's pstack plugin matches Pi's pstack checkout."
 }
 
 path_is_within_prefix() {
@@ -9674,7 +9741,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 218 | Last changed: Stop installing the Doppler CLI"
+    echo -e "${GRAY}Version 219 | Last changed: Check Codex sign-in and config, and sync its hooks, MCP servers and pstack plugin"
 
     if ! acquire_setup_lock; then
         return 1
@@ -9792,7 +9859,11 @@ HELPER_EOF
     install_claude_code
     retire_gemini_cli || _setup_had_errors=1
     install_agy_cli || _setup_had_errors=1
-    install_codex_cli || return 1
+    if install_codex_cli; then
+        apply_codex_parity || _setup_had_errors=1
+    else
+        _setup_had_errors=1
+    fi
     install_portless_cli
     install_ntn_cli
     install_vicinae || _setup_had_errors=1
@@ -9862,6 +9933,7 @@ HELPER_EOF
         _setup_had_errors=1
     fi
 
+    refresh_codex_pstack_plugin || _setup_had_errors=1
     remove_simple_english_skill || _setup_had_errors=1
     remove_show_me_skill || _setup_had_errors=1
     remove_pr_lens_skill || _setup_had_errors=1

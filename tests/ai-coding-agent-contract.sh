@@ -7,7 +7,6 @@ cd "${repo_root}"
 repo_root=$(python3 tests/extract_setup_fixture.py "${repo_root}") || exit 1
 
 bash_setup_scripts=(mac.sh ubuntu.sh wsl.sh pi.sh bazzite.sh)
-linux_codex_scripts=(ubuntu.sh wsl.sh pi.sh bazzite.sh)
 
 fail() {
     printf '✗ %s\n' "$1" >&2
@@ -60,16 +59,13 @@ for file in "${bash_setup_scripts[@]}"; do
     assert_contains "${file}" '^install_claude_code\(\)' 'Claude Code installer function'
     assert_contains "${file}" '^[[:space:]]+install_claude_code([[:space:]]+\|\| _setup_had_errors=1)?$' 'Claude Code main wiring'
     assert_contains "${file}" 'https://claude\.ai/install\.sh' 'Claude Code native installer download'
-    if [[ "${file}" == mac.sh ]]; then
-        assert_not_contains "${file}" 'install_codex_cli|--cask codex' 'macOS Codex CLI installation'
-    else
-        codex_call='^[[:space:]]+install_codex_cli([[:space:]]+\|\|[[:space:]]+return 1)?$'
-        assert_contains "${file}" '^install_codex_cli\(\)' 'Codex CLI installer function'
-        assert_contains "${file}" "${codex_call}" 'Codex CLI main wiring'
-        assert_contains "${file}" 'bun remove -g @openai/codex' 'legacy Bun Codex cleanup'
-        assert_contains "${file}" '(codex|native_path).* --version 2> "\$\{probe_stderr\}"' 'Codex CLI no-Node smoke test'
-        assert_order "${file}" "${codex_call}" '^[[:space:]]+remove_rtk_resources[[:space:]]+\|\|[[:space:]]+return 1$' 'Codex CLI installed before retired RTK cleanup'
-    fi
+    codex_call='^[[:space:]]+if install_codex_cli; then$'
+    assert_contains "${file}" '^install_codex_cli\(\)' 'Codex CLI installer function'
+    assert_contains "${file}" "${codex_call}" 'Codex CLI main wiring'
+    assert_contains "${file}" 'bun remove -g @openai/codex' 'legacy Bun Codex cleanup'
+    assert_contains "${file}" '(codex|native_path).* --version 2> "\$\{probe_stderr\}"' 'Codex CLI no-Node smoke test'
+    assert_order "${file}" "${codex_call}" '^[[:space:]]+remove_rtk_resources[[:space:]]+\|\|[[:space:]]+return 1$' 'Codex CLI installed before retired RTK cleanup'
+    assert_order "${file}" '^[[:space:]]+setup_pi_companion_packages \|\| ' '^[[:space:]]+refresh_codex_pstack_plugin \|\| _setup_had_errors=1$' 'Codex pstack plugin refreshed after Pi updates pstack'
     assert_contains "${file}" '^setup_pi_claude_bridge\(\)' 'Pi Claude bridge setup function'
     assert_contains "${file}" '_package="git:github.com/scowalt/pi-claude-bridge"' 'Pi Claude bridge fork source'
     assert_contains "${file}" '_legacy_package="npm:pi-claude-bridge"' 'upstream Pi Claude bridge cleanup'
@@ -112,7 +108,7 @@ assert_contains win.ps1 'function Set-PiOpenCodeGoProvider' 'PowerShell Go crede
 assert_order win.ps1 '^[[:space:]]+elseif \(Install-PiCli\) \{$' '^[[:space:]]+if \(Set-PiOpenCodeGoProvider\)' 'Pi installed before Go authentication'
 assert_order win.ps1 '^[[:space:]]+if \(Set-PiOpenCodeGoProvider\)' '^[[:space:]]+if \([$]piOpenCodeGoReady -and \(Prepare-PiMcpAdapter\)\)' 'Go validated before Pi package operations'
 
-for file in "${linux_codex_scripts[@]}"; do
+for file in "${bash_setup_scripts[@]}"; do
     assert_contains "${file}" 'https://chatgpt\.com/codex/install\.sh' 'official Codex standalone installer download'
     assert_contains "${file}" 'CODEX_NON_INTERACTIVE=1' 'non-interactive Codex standalone install'
     assert_contains "${file}" 'native_path="\$\{HOME\}/\.local/bin/codex"' 'per-user Codex executable path'

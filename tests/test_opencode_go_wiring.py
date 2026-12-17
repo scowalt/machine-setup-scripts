@@ -27,7 +27,7 @@ class WiringTests(unittest.TestCase):
             "remove_pi_synthetic_models", "seed_pi_zai_models",
             "setup_pi_mcp_adapter", "remove_pi_subagents", "remove_pi_rpiv_packages",
             "setup_pi_claude_bridge", "setup_pi_companion_packages", "setup_pi_visual_explainer", "setup_pi_goal_autoresearch",
-            "refresh_pi_packages",
+            "refresh_pi_packages", "refresh_codex_pstack_plugin",
         )
         code = "set -eu\n_setup_had_errors=0\n_pi_go_ready=0\nPI_RUNTIME_PREFLIGHT_PASSED=0\n"
         code += "PI_PROFILE_MUTATIONS_BLOCKED=0\n"
