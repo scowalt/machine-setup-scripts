@@ -478,6 +478,7 @@ grep -qx 'StartLimitIntervalSec=0' "$HOME/.config/systemd/user/setup-bb-app.serv
 grep -qx 'StartLimitIntervalSec=0' "$HOME/.config/systemd/user/setup-bb-ingress.service"
 grep -qx 'WantedBy=default.target' "$HOME/.config/systemd/user/setup-bb-app.service"
 grep -qx 'TimeoutStartSec=180' "$HOME/.config/systemd/user/setup-bb-app.service"
+grep -qx 'OOMPolicy=continue' "$HOME/.config/systemd/user/setup-bb-app.service"
 ! grep -Eq -- '--bg|serve off|serve reset|Funnel' "$HOME/.config/systemd/user/setup-bb-ingress.service"
 [[ "$(<"$HOME/.config/setup-bb-server/package-owner")" == "$HOME/.local/share/mise/installs/node/24.20.0/lib/node_modules/bb-app" ]]
 
@@ -624,6 +625,25 @@ export BB_TEST_HTTPS_FAIL_ONCE="$BB_TEST_ROOT/https-fail-once"
 : > "$BB_TEST_HTTPS_FAIL_ONCE"
 updated 'endpoint check failed'
 left_running 'current after endpoint recovery'
+# A unit written before OOMPolicy=continue gets the line through daemon-reload alone.
+app_unit="$HOME/.config/systemd/user/setup-bb-app.service"
+oom_pid=$(<"$BB_TEST_ROOT/main-pid")
+sed -i '/^OOMPolicy=continue$/d' "${app_unit}"
+: > "$BB_TEST_EVENTS"
+setup_bb_server || current_case_failed 'unit without OOMPolicy: setup failed'
+if grep -Eq '^(stop-|install$|start-app$|enable-app$)' "$BB_TEST_EVENTS"; then current_case_failed 'unit without OOMPolicy: bb was restarted'; fi
+[[ "$(grep -c '^daemon-reload$' "$BB_TEST_EVENTS")" == 1 ]] || current_case_failed 'unit without OOMPolicy: no single daemon-reload'
+[[ "$(<"$BB_TEST_ROOT/main-pid")" == "${oom_pid}" && -e "$BB_TEST_ROOT/app-active" && -e "$BB_TEST_ROOT/ingress-active" ]] || current_case_failed 'unit without OOMPolicy: bb process changed'
+grep -qx 'OOMPolicy=continue' "${app_unit}" || current_case_failed 'unit without OOMPolicy: line not added'
+[[ "$(stat -c %a "${app_unit}")" == 600 ]] || current_case_failed 'unit without OOMPolicy: mode changed'
+left_running 'current after OOMPolicy update'
+# Any other difference still takes the stopped update path.
+sed -i '/^OOMPolicy=continue$/d' "${app_unit}"
+printf 'Environment=DRIFT=1\n' >> "${app_unit}"
+updated 'unit without OOMPolicy and other drift'
+grep -qx 'OOMPolicy=continue' "${app_unit}" || current_case_failed 'unit without OOMPolicy and other drift: line not added'
+left_running 'current after OOMPolicy and drift repair'
+unset app_unit oom_pid
 unset BB_TEST_APP_ENABLED BB_TEST_LATEST BB_TEST_HTTPS_FAIL_ONCE
 unset -f bb_latest_package_version current_case_failed left_running updated
 printf 'current-server cases passed\n'

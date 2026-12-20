@@ -11315,8 +11315,13 @@ if not isinstance(obj,dict): raise ValueError("invalid metadata")' "${_root}" >/
         _new_state=1
     fi
     local _path="${HOME}/.local/share/mise/shims:${BB_PACKAGE_PREFIX}/bin:${HOME}/.local/bin:${HOME}/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin"
-    _app_unit=$(printf '%s\n' '# setup-managed bb app v1' '[Unit]' 'Description=Setup-managed bb main server and local execution daemon' 'StartLimitIntervalSec=0' '[Service]' 'Type=simple' 'TimeoutStartSec=180' "Environment=HOME=${HOME}" "Environment=PATH=${_path}" "Environment=BB_PACKAGE_BINARY=${BB_PACKAGE_PREFIX}/bin/bb-app" "Environment=BB_TAILSCALE_BIN=${_tailscale_bin}" "Environment=BB_APP_URL=${_origin}" "ExecStart=${_guard} app-start" "ExecStartPost=${_guard} app-ready" 'Restart=always' 'RestartSec=10' '[Install]' 'WantedBy=default.target') || { bb_server_failure update.app-unit-render; return 1; }
+    _app_unit=$(printf '%s\n' '# setup-managed bb app v1' '[Unit]' 'Description=Setup-managed bb main server and local execution daemon' 'StartLimitIntervalSec=0' '[Service]' 'Type=simple' 'TimeoutStartSec=180' "Environment=HOME=${HOME}" "Environment=PATH=${_path}" "Environment=BB_PACKAGE_BINARY=${BB_PACKAGE_PREFIX}/bin/bb-app" "Environment=BB_TAILSCALE_BIN=${_tailscale_bin}" "Environment=BB_APP_URL=${_origin}" "ExecStart=${_guard} app-start" "ExecStartPost=${_guard} app-ready" 'Restart=always' 'RestartSec=10' 'OOMPolicy=continue' '[Install]' 'WantedBy=default.target') || { bb_server_failure update.app-unit-render; return 1; }
     _serve_unit=$(printf '%s\n' '# setup-managed bb ingress v1' '[Unit]' 'Description=Setup-managed bb private HTTPS ingress' 'BindsTo=setup-bb-app.service' 'After=setup-bb-app.service' 'StartLimitIntervalSec=0' '[Service]' 'Type=simple' "Environment=HOME=${HOME}" "Environment=PATH=${_path}" "Environment=BB_PACKAGE_BINARY=${BB_PACKAGE_PREFIX}/bin/bb-app" "Environment=BB_TAILSCALE_BIN=${_tailscale_bin}" "ExecStart=${_guard} ingress-start" 'Restart=always' 'RestartSec=15') || { bb_server_failure update.ingress-unit-render; return 1; }
+    if [[ -n "${_old_app}" && "${_old_app}" == "${_app_unit/$'\nOOMPolicy=continue'/}" ]]; then
+        bb_write_owned_unit "${_app}" "${_app_unit}" || { bb_server_failure update.app-unit-write; return 1; }
+        systemctl --user daemon-reload >/dev/null 2>&1 || { bb_server_failure update.daemon-reload; return 1; }
+        _old_app="${_app_unit}"
+    fi
     if [[ "${_app_active}" -eq 1 && "${_ingress_active}" -eq 1 && "${_new_state}" -eq 0 ]] &&
         bb_server_current "${_app}" "${_app_unit}" "${_serve}" "${_serve_unit}" "${_guard}" "${_origin}"; then
         print_success "BB ${BB_CURRENT_VERSION} is current at ${_origin}; left it running."
@@ -11668,7 +11673,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 391 | Last changed: Warn on a stored Codex API key and sync Codex parity after the pstack plugin add"
+    echo -e "${GRAY}Version 392 | Last changed: Keep the bb service running when the OOM killer ends one of its processes"
 
     if ! acquire_setup_lock; then
         return 1

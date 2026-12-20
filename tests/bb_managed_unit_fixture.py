@@ -17,6 +17,7 @@ ExecStart={home}/.config/setup-bb-server/bb-guard app-start
 ExecStartPost={home}/.config/setup-bb-server/bb-guard app-ready
 Restart=always
 RestartSec=10
+OOMPolicy=continue
 [Install]
 WantedBy=default.target
 '''
