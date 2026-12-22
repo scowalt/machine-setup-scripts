@@ -65,7 +65,6 @@ class NonManagement(unittest.TestCase):
                 executable = '\n'.join(line for line in source.splitlines() if ' | Last changed: ' not in line)
                 self.assertNotRegex(executable.lower(), r'paseo|@getpaseo|paseo-plain')
                 self.assertIn('OPENCODE_GO_API_KEY', executable)
-                self.assertIn('muse-spark-1.3-contributor', executable)
                 self.assertIn('npm:pi-mcp-adapter', executable)
                 self.assertNotIn('npm:pi-mcp-adapter@', executable)
 

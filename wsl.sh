@@ -4511,17 +4511,11 @@ function installedPackages(home) {
     const ai = dependency('@earendil-works/pi-ai');
     operation = 'go-catalog';
     const catalog = json(readText(path.join(ai.root, 'dist/providers/data/opencode-go.json'), false, true) || 'null');
-    const id = 'muse-spark-1.3-contributor';
-    const matches = Object.values(catalog).flatMap(group => object(group) ? Object.values(group).filter(model => model?.id === id) : []);
-    const responses = catalog['openai-responses'];
-    const model = responses?.[id] ?? responses?.['chat:' + id];
-    const typed = model !== responses?.[id];
-    if (matches.length !== 1 || matches[0] !== model ||
-        ((typed || Object.hasOwn(model, 'type')) && model.type !== 'chat') || model.provider !== 'opencode-go' ||
-        model.api !== 'openai-responses' ||
-        !['https://opencode.ai/zen/go/v1', 'https://opencode.ai/inference/go/v1',
-            'https://opencode.ai/inference/go/openai/v1'].includes(model.baseUrl) ||
-        model.reasoning !== true || model.thinkingLevelMap?.xhigh !== 'xhigh') fail('catalog-incompatible');
+    const chatModels = Object.values(catalog).filter(object).flatMap(group => Object.values(group))
+        .filter(model => object(model) && (model.type === undefined || model.type === 'chat'));
+    const goEndpoint = /^https:\/\/opencode\.ai\/(?:inference|zen)\/go(?:\/[a-z0-9][a-z0-9.-]*)*$/;
+    if (!chatModels.length || chatModels.some(model => model.provider !== 'opencode-go' ||
+        typeof model.baseUrl !== 'string' || !goEndpoint.test(model.baseUrl))) fail('catalog-incompatible');
     return {request, dependency, prefix};
 }
 // PowerShell receives only a path/action, never credentials, via its environment.
@@ -4751,7 +4745,7 @@ PI_OPENCODE_GO_JS
         missing-key) print_warning "Pi Go authentication not supplied: add OPENCODE_GO_API_KEY to ~/.env.local. Existing credentials were preserved." ;;
         updated) print_success "Pi Go credential synchronized in the active Pi profile." ;;
         unchanged) print_debug "Pi Go credential is unchanged." ;;
-        catalog-ready) print_debug "Installed Pi supports Go Muse Contributor with native Responses/xhigh." ;;
+        catalog-ready) print_debug "Installed Pi's OpenCode Go catalog is ready." ;;
         *) print_warning "Pi Go setup failed: invalid-helper-result. No safe helper detail was received."; return 1 ;;
     esac
     return 0
@@ -9783,7 +9777,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 WSL Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 302 | Last changed: Warn on a stored Codex API key and sync Codex parity after the pstack plugin add${NC}"
+    echo -e "${GRAY}Version 303 | Last changed: Accept any Pi OpenCode Go catalog whose chat models all use Go endpoints${NC}"
 
     if ! acquire_setup_lock; then
         return 1

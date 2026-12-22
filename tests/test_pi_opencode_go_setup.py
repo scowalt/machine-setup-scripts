@@ -20,6 +20,7 @@ END = "// END PI_OPENCODE_GO_SETUP"
 TYPED_CATALOG = json.loads((ROOT / 'tests/fixtures/pi-ai-0.99.2-muse.json').read_text())['catalog']
 LEGACY_INFERENCE_CATALOG = json.loads((ROOT / 'tests/fixtures/pi-ai-1.3.0-muse.json').read_text())['catalog']
 CURRENT_CATALOG = json.loads((ROOT / 'tests/fixtures/pi-ai-1.5.0-muse.json').read_text())['catalog']
+CATALOG_WITHOUT_MUSE_SPARK = json.loads((ROOT / 'tests/fixtures/pi-ai-1.11.0-go.json').read_text())['catalog']
 
 
 def embedded(script):
@@ -263,7 +264,8 @@ class GoSetupTests(unittest.TestCase):
     def test_inference_catalogs_succeed_through_every_wrapper(self):
         self.put(self.profile / 'models.json', {'providers': {'keep': {'apiKey': 'unrelated'}}})
         models = (self.profile / 'models.json').read_bytes()
-        for version, catalog in (('1.3.0', LEGACY_INFERENCE_CATALOG), ('1.5.0', CURRENT_CATALOG)):
+        for version, catalog in (('1.3.0', LEGACY_INFERENCE_CATALOG), ('1.5.0', CURRENT_CATALOG),
+                                 ('1.11.0', CATALOG_WITHOUT_MUSE_SPARK)):
             self.put(self.catalog, catalog)
             self.put(self.package / 'package.json', {'name': '@earendil-works/pi-coding-agent', 'version': version})
             self.put(self.catalog.parents[3] / 'package.json', {'name': '@earendil-works/pi-ai', 'version': version})
@@ -294,67 +296,60 @@ class GoSetupTests(unittest.TestCase):
         self.assertEqual((self.auth.read_bytes(), self.auth.stat().st_mtime_ns), before)
         self.assertFalse(self.auth.with_suffix('.json.lock').exists())
 
-    def test_current_catalog_rejects_paid_or_unrecognized_endpoints_without_mutation(self):
-        model = CURRENT_CATALOG['openai-responses']['chat:' + MODEL]
+    def assert_catalog_rejected_without_mutation(self, catalog):
         self.put(self.auth, {'keep': {'type': 'api_key', 'key': 'unrelated'}})
         before = self.auth.read_bytes()
-        for url in ('https://opencode.ai/inference/v1', 'https://opencode.ai/zen/v1',
-                    'https://opencode.ai/inference/go/v1/', 'http://opencode.ai/inference/go/v1',
-                    'https://opencode.ai/inference/go/v1?balance=1',
-                    'https://opencode.ai.example.invalid/inference/go/v1',
-                    'https://opencode.ai/inference/openai/v1', 'https://opencode.ai/zen/openai/v1',
-                    'https://opencode.ai/inference/go/openai/v1/', 'http://opencode.ai/inference/go/openai/v1',
-                    'https://opencode.ai/inference/go/openai/v1?balance=1',
-                    'https://opencode.ai/inference/go/openai/v1#fragment',
-                    'https://opencode.ai.example.invalid/inference/go/openai/v1',
-                    'https://opencode.ai@evil.example.invalid/inference/go/openai/v1'):
-            for key in (MODEL, 'chat:' + MODEL):
-                with self.subTest(url=url, key=key):
-                    self.put(self.catalog, {'openai-responses': {key: {**model, 'baseUrl': url}}})
-                    result = self.run_helper()
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn('go-failure:go-catalog:catalog-incompatible', result.stdout)
-                    self.assertEqual(self.auth.read_bytes(), before)
-                    self.assertFalse(self.auth.with_suffix('.json.lock').exists())
+        self.put(self.catalog, catalog)
+        result = self.run_helper()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('go-failure:go-catalog:catalog-incompatible', result.stdout)
+        self.assertEqual(self.auth.read_bytes(), before)
+        self.assertFalse(self.auth.with_suffix('.json.lock').exists())
 
-    def test_catalog_identity_and_type_ambiguities_fail_before_auth_mutation(self):
-        typed = {**self.model, 'type': 'chat'}
-        cases = [
-            {}, {'openai-responses': {}},
-            {'openai-responses': {'chat:' + MODEL: self.model}},
-            {'openai-responses': {MODEL: self.model, 'chat:' + MODEL: typed}},
-            {'openai-responses': {MODEL: self.model}, 'other': {MODEL: self.model}},
-            {'other': {'chat:' + MODEL: typed}},
-            {'openai-responses': {'arbitrary:' + MODEL: typed}},
-            {'openai-responses': {'chat:' + MODEL: {**typed, 'id': 'another-model'}}},
-        ]
-        for key in (MODEL, 'chat:' + MODEL):
-            for value in ('embedding', '', None):
-                cases.append({'openai-responses': {key: {**typed, 'type': value}}})
-        self.put(self.auth, {'keep': {'type': 'api_key', 'key': 'unchanged'}})
-        before = self.auth.read_bytes()
-        for catalog in cases:
-            with self.subTest(catalog=catalog):
-                self.put(self.auth, before.decode())
+    def test_one_chat_model_outside_go_rejects_the_whole_catalog(self):
+        for change in ({'baseUrl': url} for url in (
+                'https://opencode.ai/inference/v1', 'https://opencode.ai/zen/v1',
+                'https://opencode.ai/inference/openai/v1', 'https://opencode.ai/zen/openai/v1',
+                'https://opencode.ai/inference/go/', 'https://opencode.ai/zen/go/',
+                'https://opencode.ai/inference/go/openai/v1/', 'https://opencode.ai/inference/go//v1',
+                'https://opencode.ai/inference/go/../v1', 'https://opencode.ai/inference/go/%2e%2e/v1',
+                'https://opencode.ai/inference/go/..\\v1', 'https://opencode.ai/inference/gopher/v1',
+                'http://opencode.ai/inference/go/openai/v1',
+                'https://opencode.ai/inference/go/openai/v1?balance=1',
+                'https://opencode.ai/inference/go/openai/v1#fragment',
+                'https://opencode.ai/inference/go/openai/v1\n',
+                'https://opencode.ai.example.invalid/inference/go/openai/v1',
+                'https://opencode.ai@evil.example.invalid/inference/go/openai/v1', None)):
+            for typed in (True, False):
+                with self.subTest(change=change, typed=typed):
+                    catalog = json.loads(json.dumps(CATALOG_WITHOUT_MUSE_SPARK))
+                    model = catalog['openai-completions']['chat:glm-5.4']
+                    model.update(change)
+                    if not typed:
+                        del model['type']
+                    self.assert_catalog_rejected_without_mutation(catalog)
+        for provider in ('opencode', '', None):
+            with self.subTest(provider=provider):
+                catalog = json.loads(json.dumps(CATALOG_WITHOUT_MUSE_SPARK))
+                catalog['anthropic-messages']['chat:qwen4-max']['provider'] = provider
+                self.assert_catalog_rejected_without_mutation(catalog)
+
+    def test_go_addresses_from_earlier_pi_releases_are_accepted(self):
+        for url in ('https://opencode.ai/zen/go', 'https://opencode.ai/zen/go/v1',
+                    'https://opencode.ai/inference/go', 'https://opencode.ai/inference/go/v1'):
+            with self.subTest(url=url):
+                catalog = json.loads(json.dumps(CATALOG_WITHOUT_MUSE_SPARK))
+                catalog['anthropic-messages']['chat:qwen4-max']['baseUrl'] = url
                 self.put(self.catalog, catalog)
                 result = self.run_helper()
-                self.assertEqual(result.returncode, 1)
-                self.assertIn('go-failure:go-catalog:catalog-incompatible', result.stdout)
-                self.assertEqual(self.auth.read_bytes(), before)
-                self.assertFalse(self.auth.with_suffix('.json.lock').exists())
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_incompatible_catalog_prevents_credential_mutation(self):
-        for field, value in (("baseUrl", "https://opencode.ai/zen/v1"), ("provider", "opencode"),
-                             ("api", "openai-completions"), ("reasoning", False),
-                             ("thinkingLevelMap", {"xhigh": "high"})):
-            with self.subTest(field=field):
-                model = {**self.model, field: value}
-                for key, entry in ((MODEL, model), ('chat:' + MODEL, {**model, 'type': 'chat'})):
-                    self.put(self.catalog, {"openai-responses": {key: entry}})
-                    result = self.run_helper()
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn("go-failure:go-catalog:catalog-incompatible", result.stdout)
-                    self.assertFalse(self.auth.exists())
+    def test_catalog_without_chat_models_is_rejected(self):
+        classifiers = {'typesafe-system-one': CATALOG_WITHOUT_MUSE_SPARK['typesafe-system-one']}
+        for catalog in ({}, {'openai-responses': {}}, {'openai-responses': None}, {'openai-responses': {MODEL: None}},
+                        classifiers, {'openai-responses': {MODEL: {**self.model, 'type': 'embedding'}}}):
+            with self.subTest(catalog=catalog):
+                self.assert_catalog_rejected_without_mutation(catalog)
 
     @unittest.skipIf(os.name == "nt", "POSIX link/permission fixture")
     def test_linked_and_public_metadata_are_rejected(self):
@@ -620,7 +615,7 @@ console.log('alias-fixtures-passed');
                     elif scenario == 'auth-json':
                         self.put(self.auth, '{PRIVATE-FAILURE-SENTINEL')
                     elif scenario == 'catalog':
-                        self.put(self.catalog, {'openai-responses': {MODEL: {**self.model, 'reasoning': False}}})
+                        self.put(self.catalog, {'openai-responses': {MODEL: {**self.model, 'baseUrl': 'https://opencode.ai/zen/v1'}}})
                     elif scenario == 'lock-version':
                         self.put(self.lock / 'package.json', {'name': 'proper-lockfile', 'version': '0.0.0'})
                     else:

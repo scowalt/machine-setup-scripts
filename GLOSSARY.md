@@ -112,10 +112,6 @@ _Avoid_: OpenCode Go client, OpenCode Desktop
 A coding subscription that provides model access for Pi. It is distinct from paid OpenCode Zen usage and the OpenCode CLI.
 _Avoid_: OpenCode installation, Zen subscription
 
-**Muse Spark 1.3 Contributor**:
-The Muse model offering available through OpenCode Go. Its terms permit retention of prompts and responses and their use for model training.
-_Avoid_: Muse 1.3 paid, Muse Zen
-
 **Pi package**:
 A registered bundle of Pi extensions, skills, prompts, or themes. Packages may be setup-managed or user-added.
 _Avoid_: Extension file, Pi installation
