@@ -196,7 +196,7 @@ function Install-OpenCodeCli {
         switch -Exact ($output[0]) {
             'opencode-cli:installed' { Write-Success 'OpenCode CLI stable v2 installation/version verified.' }
             'opencode-cli:current' { Write-Success 'OpenCode CLI stable v2 installation/version verified.' }
-            'opencode-cli:migrated' { Write-Success 'OpenCode CLI native command migrated; legacy stores and command backups retained.' }
+            'opencode-cli:migrated' { Write-Success 'OpenCode CLI native command updated; any legacy stores and migrated commands retained.' }
             'opencode-cli:newer' { Write-Warning 'OpenCode CLI: newer official release preserved; no downgrade or migration performed.' }
             'opencode-cli:unsupported' { Write-Warning 'OpenCode CLI: unsupported architecture; skipping without source builds.' }
             default { throw 'unexpected-result' }
