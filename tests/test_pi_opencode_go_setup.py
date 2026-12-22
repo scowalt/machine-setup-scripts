@@ -310,7 +310,7 @@ class GoSetupTests(unittest.TestCase):
         for change in ({'baseUrl': url} for url in (
                 'https://opencode.ai/inference/v1', 'https://opencode.ai/zen/v1',
                 'https://opencode.ai/inference/openai/v1', 'https://opencode.ai/zen/openai/v1',
-                'https://opencode.ai/inference/go', 'https://opencode.ai/inference/go/',
+                'https://opencode.ai/inference/go/', 'https://opencode.ai/zen/go/',
                 'https://opencode.ai/inference/go/openai/v1/', 'https://opencode.ai/inference/go//v1',
                 'https://opencode.ai/inference/go/../v1', 'https://opencode.ai/inference/go/%2e%2e/v1',
                 'https://opencode.ai/inference/go/..\\v1', 'https://opencode.ai/inference/gopher/v1',
@@ -333,6 +333,16 @@ class GoSetupTests(unittest.TestCase):
                 catalog = json.loads(json.dumps(CATALOG_WITHOUT_MUSE_SPARK))
                 catalog['anthropic-messages']['chat:qwen4-max']['provider'] = provider
                 self.assert_catalog_rejected_without_mutation(catalog)
+
+    def test_go_addresses_from_earlier_pi_releases_are_accepted(self):
+        for url in ('https://opencode.ai/zen/go', 'https://opencode.ai/zen/go/v1',
+                    'https://opencode.ai/inference/go', 'https://opencode.ai/inference/go/v1'):
+            with self.subTest(url=url):
+                catalog = json.loads(json.dumps(CATALOG_WITHOUT_MUSE_SPARK))
+                catalog['anthropic-messages']['chat:qwen4-max']['baseUrl'] = url
+                self.put(self.catalog, catalog)
+                result = self.run_helper()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_catalog_without_chat_models_is_rejected(self):
         classifiers = {'typesafe-system-one': CATALOG_WITHOUT_MUSE_SPARK['typesafe-system-one']}

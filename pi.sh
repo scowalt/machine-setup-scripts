@@ -5316,7 +5316,7 @@ function installedPackages(home) {
     const catalog = json(readText(path.join(ai.root, 'dist/providers/data/opencode-go.json'), false, true) || 'null');
     const chatModels = Object.values(catalog).filter(object).flatMap(group => Object.values(group))
         .filter(model => object(model) && (model.type === undefined || model.type === 'chat'));
-    const goEndpoint = /^https:\/\/opencode\.ai\/(?:inference|zen)\/go(?:\/[a-z0-9][a-z0-9.-]*)+$/;
+    const goEndpoint = /^https:\/\/opencode\.ai\/(?:inference|zen)\/go(?:\/[a-z0-9][a-z0-9.-]*)*$/;
     if (!chatModels.length || chatModels.some(model => model.provider !== 'opencode-go' ||
         typeof model.baseUrl !== 'string' || !goEndpoint.test(model.baseUrl))) fail('catalog-incompatible');
     return {request, dependency, prefix};
