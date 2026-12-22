@@ -1916,7 +1916,7 @@ async function installChecked(options) {
         if (installed) {
             checkPath(destination);
             if (!boundedRead(destination).equals(installedBytes)) fail('changed-copy');
-            old.push({file: destination});
+            old.push({file: destination, route: 'setup'});
         }
         for (const item of old) {
             checkAccountDirectories(directories);
@@ -1969,8 +1969,11 @@ async function installChecked(options) {
             } catch { throw new RecoveryError(originalError); }
         }
         try {
-            if (completed && backups.length) fs.chmodSync(stage, 0o700);
-            else fs.rmSync(stage, {recursive: true, force: true});
+            const migrated = completed && old.some(item => item.route !== 'setup');
+            if (migrated) fs.chmodSync(stage, 0o700);
+            else if (completed && installed) {
+                try { fs.rmSync(stage, {recursive: true, force: true}); } catch { }
+            } else fs.rmSync(stage, {recursive: true, force: true});
             if (locked) fs.rmdirSync(lock);
         } catch (error) { throw new RecoveryError(originalError || nativeFailure('installation', error)); }
     }
