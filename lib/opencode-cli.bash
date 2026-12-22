@@ -55,7 +55,7 @@ OPENCODE_CLI_JS
     fi
     case "${result}" in
         opencode-cli:installed|opencode-cli:current) print_success 'OpenCode CLI stable v2 installation/version verified.' ;;
-        opencode-cli:migrated) print_success 'OpenCode CLI native command migrated and verified; legacy package stores and command backups retained.' ;;
+        opencode-cli:migrated) print_success 'OpenCode CLI native command updated and verified; any legacy package stores and migrated commands retained.' ;;
         opencode-cli:newer) print_warning 'OpenCode CLI: newer official release preserved; no downgrade or migration performed.' ;;
         opencode-cli:unsupported) print_warning 'OpenCode CLI: unsupported architecture; skipping without source builds.' ;;
         *) print_error 'OpenCode CLI unverified (operation=installation, reason=unrecognized-result).'; return 1 ;;

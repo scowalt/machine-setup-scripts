@@ -76,6 +76,7 @@ function fixture(t) {
     });
     return f;
 }
+const stages = f => fs.readdirSync(path.dirname(f.dest)).filter(name => name.startsWith('.setup-opencode-') && name !== '.setup-opencode-cli.json');
 test('strict stable version semantics and native platform matrix', () => {
     for (const value of ['2.0.1-beta', 'v2.0.1', '02.0.1', '2.0', '2.0.1\n', null]) assert.throws(() => policy.version(value));
     assert.equal(policy.compare('2.10.0', '2.9.99'), 1);
@@ -127,8 +128,7 @@ test('account-owned ordinary directories retain their modes through installation
         f.publish('@opencode/cli-linux-x64-baseline', '2.1.0'); f.setLatest({version: '2.1.0'});
         assert.equal(await api.install(f.options), 'migrated');
         assert.deepEqual(snapshot(), before);
-        assert.equal(fs.statSync(path.join(path.dirname(f.dest), fs.readdirSync(path.dirname(f.dest))
-            .find(name => name.startsWith('.setup-opencode-') && fs.lstatSync(path.join(path.dirname(f.dest), name)).isDirectory()))).mode & 0o777, 0o700);
+        assert.deepEqual(stages(f), []);
         assert.equal(f.probes.length, 5);
     }
 });
@@ -400,6 +400,31 @@ test('unverified fresh-shell evidence is bounded, secret-safe and never accepted
         assert.equal(f.probes.length, 0);
     }
 });
+test('repeated updates leave no copy of the release they replaced', async t => {
+    const f = fixture(t);
+    f.receipt('2.0.10', f.publish('@opencode/cli-linux-x64-baseline', '2.0.10'));
+    for (const release of ['2.0.18', '2.1.0', '2.2.0']) {
+        const bytes = f.publish('@opencode/cli-linux-x64-baseline', release); f.setLatest({version: release});
+        assert.equal(await policy.install(f.options), 'migrated');
+        assert.deepEqual(fs.readFileSync(f.dest), bytes);
+        assert.deepEqual(stages(f), []);
+    }
+});
+test('an update succeeds when the replaced executable is still running and cannot be deleted', async t => {
+    const f = fixture(t);
+    f.receipt('2.0.10', f.publish('@opencode/cli-linux-x64-baseline', '2.0.10'));
+    const {api} = virtualPolicy(f, {}, {'node:fs': new Proxy(fs, {get(object, key) {
+        if (key === 'rmSync') return (file, ...args) => {
+            if (path.basename(file).startsWith('.setup-opencode-')) throw Object.assign(new Error('running'), {code: 'EPERM'});
+            return object.rmSync(file, ...args);
+        };
+        return object[key];
+    }})});
+    assert.equal(await api.install(f.options), 'migrated');
+    assert.deepEqual(fs.readFileSync(f.dest), f.binary);
+    assert.equal(fs.existsSync(path.join(path.dirname(f.dest), '.setup-opencode-cli.lock')), false);
+    assert.equal(stages(f).length, 1);
+});
 test('standalone migration preserves application data, credentials and shell files', async t => {
     const f = fixture(t), old = f.legacy();
     for (const file of ['.config/opencode/config.json', '.local/share/opencode/auth.json', '.local/share/opencode/sessions', '.bashrc', 'project/opencode.json']) {
@@ -409,8 +434,13 @@ test('standalone migration preserves application data, credentials and shell fil
     for (const file of ['.config/opencode/config.json', '.local/share/opencode/auth.json', '.local/share/opencode/sessions', '.bashrc', 'project/opencode.json']) {
         assert.equal(fs.readFileSync(path.join(f.home, file), 'utf8'), 'sentinel');
     }
-    const recovery = fs.readdirSync(path.dirname(f.dest)).find(n => n.startsWith('.setup-opencode-') && fs.lstatSync(path.join(path.dirname(f.dest), n)).isDirectory());
-    assert.match(fs.readFileSync(path.join(path.dirname(f.dest), recovery, 'previous-0'), 'utf8'), /1.2.3/);
+    const [recovery] = stages(f), retained = path.join(path.dirname(f.dest), recovery);
+    assert.match(fs.readFileSync(path.join(retained, 'previous-0'), 'utf8'), /1.2.3/);
+    assert.equal(fs.statSync(retained).mode & 0o777, 0o700);
+    f.options.commands = [f.dest];
+    f.publish('@opencode/cli-linux-x64-baseline', '2.1.0'); f.setLatest({version: '2.1.0'});
+    assert.equal(await policy.install(f.options), 'migrated');
+    assert.deepEqual(stages(f), [recovery], 'a later update must keep the migrated command');
 });
 for (const manager of ['npm', 'bun', 'mise']) test(`${manager} group-writable native-copy/wrapper route migrates only the command, without lifecycle scripts`, async t => {
     const f = fixture(t);

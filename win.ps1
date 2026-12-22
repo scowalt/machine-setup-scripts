@@ -2092,7 +2092,7 @@ async function installChecked(options) {
         if (installed) {
             checkPath(destination);
             if (!boundedRead(destination).equals(installedBytes)) fail('changed-copy');
-            old.push({file: destination});
+            old.push({file: destination, route: 'setup'});
         }
         for (const item of old) {
             checkAccountDirectories(directories);
@@ -2145,8 +2145,11 @@ async function installChecked(options) {
             } catch { throw new RecoveryError(originalError); }
         }
         try {
-            if (completed && backups.length) fs.chmodSync(stage, 0o700);
-            else fs.rmSync(stage, {recursive: true, force: true});
+            const migrated = completed && old.some(item => item.route !== 'setup');
+            if (migrated) fs.chmodSync(stage, 0o700);
+            else if (completed && installed) {
+                try { fs.rmSync(stage, {recursive: true, force: true}); } catch { }
+            } else fs.rmSync(stage, {recursive: true, force: true});
             if (locked) fs.rmdirSync(lock);
         } catch (error) { throw new RecoveryError(originalError || nativeFailure('installation', error)); }
     }
@@ -2189,7 +2192,7 @@ if (require.main === module || process.argv[1] === '-') install().then(result =>
         switch -Exact ($output[0]) {
             'opencode-cli:installed' { Write-Success 'OpenCode CLI stable v2 installation/version verified.' }
             'opencode-cli:current' { Write-Success 'OpenCode CLI stable v2 installation/version verified.' }
-            'opencode-cli:migrated' { Write-Success 'OpenCode CLI native command migrated; legacy stores and command backups retained.' }
+            'opencode-cli:migrated' { Write-Success 'OpenCode CLI native command updated; any legacy stores and migrated commands retained.' }
             'opencode-cli:newer' { Write-Warning 'OpenCode CLI: newer official release preserved; no downgrade or migration performed.' }
             'opencode-cli:unsupported' { Write-Warning 'OpenCode CLI: unsupported architecture; skipping without source builds.' }
             default { throw 'unexpected-result' }
@@ -9430,7 +9433,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 225 | Last changed: Accept any Pi OpenCode Go catalog whose chat models all use Go endpoints"
+    Write-Host "Version 226 | Last changed: Delete the replaced OpenCode release after a successful update"
 
     Assert-HeadlessUnsupported
 

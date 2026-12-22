@@ -2207,7 +2207,7 @@ async function installChecked(options) {
         if (installed) {
             checkPath(destination);
             if (!boundedRead(destination).equals(installedBytes)) fail('changed-copy');
-            old.push({file: destination});
+            old.push({file: destination, route: 'setup'});
         }
         for (const item of old) {
             checkAccountDirectories(directories);
@@ -2260,8 +2260,11 @@ async function installChecked(options) {
             } catch { throw new RecoveryError(originalError); }
         }
         try {
-            if (completed && backups.length) fs.chmodSync(stage, 0o700);
-            else fs.rmSync(stage, {recursive: true, force: true});
+            const migrated = completed && old.some(item => item.route !== 'setup');
+            if (migrated) fs.chmodSync(stage, 0o700);
+            else if (completed && installed) {
+                try { fs.rmSync(stage, {recursive: true, force: true}); } catch { }
+            } else fs.rmSync(stage, {recursive: true, force: true});
             if (locked) fs.rmdirSync(lock);
         } catch (error) { throw new RecoveryError(originalError || nativeFailure('installation', error)); }
     }
@@ -2298,7 +2301,7 @@ OPENCODE_CLI_JS
     fi
     case "${result}" in
         opencode-cli:installed|opencode-cli:current) print_success 'OpenCode CLI stable v2 installation/version verified.' ;;
-        opencode-cli:migrated) print_success 'OpenCode CLI native command migrated and verified; legacy package stores and command backups retained.' ;;
+        opencode-cli:migrated) print_success 'OpenCode CLI native command updated and verified; any legacy package stores and migrated commands retained.' ;;
         opencode-cli:newer) print_warning 'OpenCode CLI: newer official release preserved; no downgrade or migration performed.' ;;
         opencode-cli:unsupported) print_warning 'OpenCode CLI: unsupported architecture; skipping without source builds.' ;;
         *) print_error 'OpenCode CLI unverified (operation=installation, reason=unrecognized-result).'; return 1 ;;
@@ -11667,7 +11670,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 393 | Last changed: Accept any Pi OpenCode Go catalog whose chat models all use Go endpoints"
+    echo -e "${GRAY}Version 394 | Last changed: Delete the replaced OpenCode release after a successful update"
 
     if ! acquire_setup_lock; then
         return 1
