@@ -4767,17 +4767,11 @@ function installedPackages(home) {
     const ai = dependency('@earendil-works/pi-ai');
     operation = 'go-catalog';
     const catalog = json(readText(path.join(ai.root, 'dist/providers/data/opencode-go.json'), false, true) || 'null');
-    const id = 'muse-spark-1.3-contributor';
-    const matches = Object.values(catalog).flatMap(group => object(group) ? Object.values(group).filter(model => model?.id === id) : []);
-    const responses = catalog['openai-responses'];
-    const model = responses?.[id] ?? responses?.['chat:' + id];
-    const typed = model !== responses?.[id];
-    if (matches.length !== 1 || matches[0] !== model ||
-        ((typed || Object.hasOwn(model, 'type')) && model.type !== 'chat') || model.provider !== 'opencode-go' ||
-        model.api !== 'openai-responses' ||
-        !['https://opencode.ai/zen/go/v1', 'https://opencode.ai/inference/go/v1',
-            'https://opencode.ai/inference/go/openai/v1'].includes(model.baseUrl) ||
-        model.reasoning !== true || model.thinkingLevelMap?.xhigh !== 'xhigh') fail('catalog-incompatible');
+    const chatModels = Object.values(catalog).filter(object).flatMap(group => Object.values(group))
+        .filter(model => object(model) && (model.type === undefined || model.type === 'chat'));
+    const goEndpoint = /^https:\/\/opencode\.ai\/(?:inference|zen)\/go(?:\/[a-z0-9][a-z0-9.-]*)+$/;
+    if (!chatModels.length || chatModels.some(model => model.provider !== 'opencode-go' ||
+        typeof model.baseUrl !== 'string' || !goEndpoint.test(model.baseUrl))) fail('catalog-incompatible');
     return {request, dependency, prefix};
 }
 // PowerShell receives only a path/action, never credentials, via its environment.
@@ -5018,7 +5012,7 @@ main().then(result => console.log(result)).catch(error => {
             'missing-key' { Write-Warning "Pi Go authentication not supplied: add OPENCODE_GO_API_KEY to ~/.env.local. Existing credentials were preserved." }
             'updated' { Write-Success "Pi Go credential synchronized in the active Pi profile." }
             'unchanged' { Write-Debug "Pi Go credential is unchanged." }
-            'catalog-ready' { Write-Debug "Installed Pi supports Go Muse Contributor with native Responses/xhigh." }
+            'catalog-ready' { Write-Debug "Installed Pi's OpenCode Go catalog is ready." }
             default {
                 Write-Warning "Pi Go setup failed: invalid-helper-result. No safe helper detail was received."
                 return $false
@@ -9436,7 +9430,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 224 | Last changed: Stop installing the Doppler CLI"
+    Write-Host "Version 225 | Last changed: Accept any Pi OpenCode Go catalog whose chat models all use Go endpoints"
 
     Assert-HeadlessUnsupported
 
