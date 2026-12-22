@@ -10265,7 +10265,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🍓 Raspberry Pi Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 322 | Last changed: Delete the replaced OpenCode release after a verified update"
+    echo -e "${GRAY}Version 322 | Last changed: Delete the replaced OpenCode release after a successful update"
 
     if ! acquire_setup_lock; then
         return 1

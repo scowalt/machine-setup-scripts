@@ -9742,7 +9742,7 @@ run_setup_tasks() {
     local PI_PROFILE_MUTATIONS_BLOCKED=0
     local -a PI_UNREACHABLE_PACKAGES=()
     echo -e "\n${BOLD}🎮 Bazzite Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 222 | Last changed: Delete the replaced OpenCode release after a verified update"
+    echo -e "${GRAY}Version 222 | Last changed: Delete the replaced OpenCode release after a successful update"
 
     if ! acquire_setup_lock; then
         return 1

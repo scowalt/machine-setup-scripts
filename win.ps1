@@ -9433,7 +9433,7 @@ function Invoke-WindowsSetupTasks {
     $dotfilesUpdateFailed = $false
     $windowsIcon = [char]0xf17a   
     Write-Host "`n$windowsIcon Windows Development Environment Setup" -ForegroundColor White -BackgroundColor DarkBlue
-    Write-Host "Version 226 | Last changed: Delete the replaced OpenCode release after a verified update"
+    Write-Host "Version 226 | Last changed: Delete the replaced OpenCode release after a successful update"
 
     Assert-HeadlessUnsupported
 

@@ -10781,7 +10781,7 @@ run_setup_tasks() {
 
     current_user=$(whoami || true)
     echo -e "\n${BOLD}🍎 macOS Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 354 | Last changed: Delete the replaced OpenCode release after a verified update${NC}"
+    echo -e "${GRAY}Version 354 | Last changed: Delete the replaced OpenCode release after a successful update${NC}"
 
     if ! acquire_setup_lock; then
         return 1
