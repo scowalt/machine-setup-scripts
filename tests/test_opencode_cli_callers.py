@@ -689,7 +689,7 @@ if (Install-OpenCodeCli) { exit 0 } else { exit 1 }
                             self.assertFalse(binary.exists())
                     self.assertEqual((binary.parent / '.setup-opencode-cli.lock').exists(), recovery)
                     stages = [p for p in binary.parent.glob('.setup-opencode-*') if p.is_dir() and p.name != '.setup-opencode-cli.lock']
-                    self.assertEqual(len(stages), int(recovery or outcome == 'success'))
+                    self.assertEqual(len(stages), int(recovery or (outcome == 'success' and prior == 'migration')))
                     if stages:
                         journal = json.loads((stages[0] / 'recovery.json').read_text())
                         self.assertEqual(journal, [[str(old), str(stages[0] / 'previous-0')]])

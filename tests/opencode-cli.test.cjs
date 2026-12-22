@@ -400,6 +400,32 @@ test('unverified fresh-shell evidence is bounded, secret-safe and never accepted
         assert.equal(f.probes.length, 0);
     }
 });
+const stages = f => fs.readdirSync(path.dirname(f.dest)).filter(name => name.startsWith('.setup-opencode-') && name !== '.setup-opencode-cli.json');
+test('repeated updates leave no copy of the release they replaced', async t => {
+    const f = fixture(t);
+    f.receipt('2.0.10', f.publish('@opencode/cli-linux-x64-baseline', '2.0.10'));
+    for (const release of ['2.0.18', '2.1.0', '2.2.0']) {
+        const bytes = f.publish('@opencode/cli-linux-x64-baseline', release); f.setLatest({version: release});
+        assert.equal(await policy.install(f.options), 'migrated');
+        assert.deepEqual(fs.readFileSync(f.dest), bytes);
+        assert.deepEqual(stages(f), []);
+    }
+});
+test('an update succeeds when the replaced executable is still running and cannot be deleted', async t => {
+    const f = fixture(t);
+    f.receipt('2.0.10', f.publish('@opencode/cli-linux-x64-baseline', '2.0.10'));
+    const {api} = virtualPolicy(f, {}, {'node:fs': new Proxy(fs, {get(object, key) {
+        if (key === 'rmSync') return (file, ...args) => {
+            if (path.basename(file).startsWith('.setup-opencode-')) throw Object.assign(new Error('running'), {code: 'EPERM'});
+            return object.rmSync(file, ...args);
+        };
+        return object[key];
+    }})});
+    assert.equal(await api.install(f.options), 'migrated');
+    assert.deepEqual(fs.readFileSync(f.dest), f.binary);
+    assert.equal(fs.existsSync(path.join(path.dirname(f.dest), '.setup-opencode-cli.lock')), false);
+    assert.equal(stages(f).length, 1);
+});
 test('standalone migration preserves application data, credentials and shell files', async t => {
     const f = fixture(t), old = f.legacy();
     for (const file of ['.config/opencode/config.json', '.local/share/opencode/auth.json', '.local/share/opencode/sessions', '.bashrc', 'project/opencode.json']) {
