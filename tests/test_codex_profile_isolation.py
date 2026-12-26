@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -408,7 +409,7 @@ print_message() { :; }
 print_debug() { printf 'DEBUG: %s\\n' "$*"; }
 print_success() { printf '%s\\n' "$*"; }
 print_error() { printf '%s\\n' "$*" >&2; }
-''' + function(script, 'refresh_codex_pstack_plugin') + '\nrefresh_codex_pstack_plugin\n'
+''' + function(script, 'factory_selected_pi_package') + function(script, 'refresh_codex_pstack_plugin') + '\nrefresh_codex_pstack_plugin\n'
         return subprocess.run(['bash', '--noprofile', '--norc', '-c', code], env=env, cwd=self.home,
                               capture_output=True, text=True, timeout=10)
 
@@ -425,6 +426,25 @@ print_error() { printf '%s\\n' "$*" >&2; }
                     self.assertEqual(self.calls_made(), f'plugin marketplace add {self.pstack} stdin=[]\n'
                                                         'plugin add pstack@pstack-claude stdin=[]\n')
                     self.assertEqual(result.stdout, "Codex's pstack plugin matches Pi's pstack checkout.\n")
+
+    def test_uses_the_pstack_version_factory_sync_selected_for_pi(self):
+        for script in SCRIPTS:
+            for profile in (None, str(self.home / 'custom pi')):
+                for registered in (True, False):
+                    with self.subTest(script=script, profile=profile, registered=registered):
+                        self.calls.unlink(missing_ok=True)
+                        agent = Path(profile) if profile else self.home / '.pi/agent'
+                        selected = agent / 'versions' / ('a' * 40 + '-fixture1') / 'pstack-claude'
+                        (selected / '.agents/plugins').mkdir(parents=True, exist_ok=True)
+                        (selected / '.agents/plugins/marketplace.json').write_text('{}\n')
+                        (agent / 'selected').mkdir(exist_ok=True)
+                        (agent / 'selected/pstack-claude').write_text(f'{selected}\n')
+                        source = str(selected) if registered else 'git:github.com/scowalt/pstack-claude'
+                        (agent / 'settings.json').write_text(json.dumps({'packages': [{'source': source, 'skills': ['!how']}]}))
+                        result = self.run_refresh(script, profile=profile)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(self.calls_made(), f'plugin marketplace add {selected if registered else self.pstack} stdin=[]\n'
+                                                            'plugin add pstack@pstack-claude stdin=[]\n')
 
     def test_skips_without_codex_or_a_pstack_checkout(self):
         for script in SCRIPTS:

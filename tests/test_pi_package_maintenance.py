@@ -37,7 +37,9 @@ import json, os, pathlib, re, sys
 statefile=pathlib.Path(os.environ['FIXTURE_STATE']); state=json.loads(statefile.read_text())
 args=sys.argv[1:]; action=args[0]; package=args[1] if len(args)>1 else ''
 with statefile.with_suffix('.calls').open('a') as f: f.write(json.dumps(args)+'\n')
-def identity(value): return re.match(r'^(?:npm:(?:@[^/]+/)?[^@]+|git:[^@]+)',value).group()
+def identity(value):
+    match=re.match(r'^(?:npm:(?:@[^/]+/)?[^@]+|git:[^@]+)',value)
+    return match.group() if match else value
 if state.get('fail') in (action, package):
     print('npm error code EALLOWREMOTE'); sys.exit(1)
 if action=='list':
@@ -610,6 +612,74 @@ finish_setup_log() { printf 'LOG-FINALIZED:%s\\n' "$1"; return "$1"; }
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn('Failed to remove upstream Pi package npm:pi-claude-bridge', result.stdout)
                 self.assertIn(BRIDGE, self.state['packages'])
+
+    def select_factory_packages(self, *names):
+        selected = {}
+        for name in names:
+            package = self.agent / 'versions' / ('a' * 40 + '-fixture1') / name
+            package.mkdir(parents=True, exist_ok=True)
+            (self.agent / 'selected').mkdir(exist_ok=True)
+            (self.agent / 'selected' / name).write_text(f'{package}\n')
+            selected[name] = str(package)
+        return selected
+
+    def recorded_calls(self):
+        return [json.loads(line) for line in self.statefile.with_suffix('.calls').read_text().splitlines()]
+
+    def test_factory_selected_packages_are_not_registered_again(self):
+        self.env.pop('PI_OFFLINE')
+        settings = self.agent / 'settings.json'
+        selected = self.select_factory_packages('pi-claude-bridge', 'pstack-claude', 'skills')
+        registered = [selected['pi-claude-bridge'], {'source': selected['pstack-claude'], 'skills': ['!how']}, selected['skills']]
+        legacy = [UPSTREAM_BRIDGE, 'git:github.com/michael-denyer/pstack-claude']
+        for script in BASH:
+            with self.subTest(script=script):
+                self.statefile.with_suffix('.calls').unlink(missing_ok=True)
+                settings.write_text(json.dumps({'packages': registered}))
+                self.state = {'packages': [*selected.values(), *legacy]}
+                for _ in range(2):
+                    result = self.run_helper(script, 'bridge', 'companions', 'refresh')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn('WARNING:', result.stdout)
+                installs = [call[1] for call in self.recorded_calls() if call[0] == 'install']
+                self.assertEqual(installs, ['npm:pi-web-access', 'git:github.com/janestreet/agent_skills'] * 2)
+                self.assertEqual(json.loads(settings.read_text())['packages'], [*registered, *installs[:2]])
+                self.assertEqual(self.state['packages'], [*selected.values(), *installs[:2]])
+
+    def test_unusable_factory_selection_installs_from_git(self):
+        source = 'git:github.com/scowalt/skills'
+        settings = self.agent / 'settings.json'
+        selected = self.select_factory_packages('skills')['skills']
+        outside = self.root / 'versions/fixture/skills'
+        outside.mkdir(parents=True)
+        missing = selected.replace('fixture1', 'fixture2')
+        for script in BASH:
+            for case, selection, registered in (('unregistered', selected, source), ('outside', str(outside), str(outside)),
+                                                ('missing', missing, missing)):
+                with self.subTest(script=script, case=case):
+                    self.statefile.with_suffix('.calls').unlink(missing_ok=True)
+                    (self.agent / 'selected/skills').write_text(selection + '\n')
+                    settings.write_text(json.dumps({'packages': [registered]}))
+                    self.state = {'packages': [registered]}
+                    result = self.run_helper(script, 'companions')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(['install', source], self.recorded_calls())
+
+    def test_factory_selection_does_not_skip_an_explicit_overlay(self):
+        overlay = 'git:git.example.com/owner/pstack-claude'
+        selected = self.select_factory_packages('pstack-claude')['pstack-claude']
+        folder = self.home / '.agents/overlays/work'
+        folder.mkdir(parents=True)
+        (folder / 'pstack-package.txt').write_text(overlay + '\n')
+        for script in BASH:
+            with self.subTest(script=script):
+                (self.agent / 'settings.json').write_text(json.dumps({'packages': [overlay]}))
+                self.state = {'packages': [overlay]}
+                self.statefile.with_suffix('.calls').unlink(missing_ok=True)
+                result = self.run_helper(script, 'companions')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(['install', overlay], self.recorded_calls())
+                self.assertNotIn(['remove', selected], self.recorded_calls())
 
     def test_absent_legacy_packages_and_goal_opt_out_are_successful(self):
         self.env['BAN_PI_GOAL_AUTORESEARCH'] = '1'
