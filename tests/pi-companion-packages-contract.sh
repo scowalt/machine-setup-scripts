@@ -74,7 +74,7 @@ MOCK_PI
         PI_MOCK_COMMAND_LOG="${command_log}" \
         UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
-            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            source <(awk '\''/^(factory_selected_pi_package|setup_pi_companion_packages)\(\) \{$/ {copy=1} copy {print} /^}$/ {copy=0}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { :; }
@@ -133,7 +133,7 @@ MOCK_PI
         WARNING_LOG="${warning_log}" \
         UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
-            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            source <(awk '\''/^(factory_selected_pi_package|setup_pi_companion_packages)\(\) \{$/ {copy=1} copy {print} /^}$/ {copy=0}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { printf "%s\n" "$*" >> "${WARNING_LOG}"; }
@@ -165,7 +165,7 @@ MOCK_PI
         PI_MOCK_FAIL_PUBLIC_PACKAGE=1 \
         UNREACHABLE_LOG="${unreachable_log}" \
         bash -c '
-            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            source <(awk '\''/^(factory_selected_pi_package|setup_pi_companion_packages)\(\) \{$/ {copy=1} copy {print} /^}$/ {copy=0}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { :; }
@@ -188,7 +188,7 @@ MOCK_PI
         PI_MOCK_PACKAGE_STATE="${package_state}" \
         PI_MOCK_COMMAND_LOG="${command_log}" \
         bash -c '
-            source <(awk '\''$0 == "setup_pi_companion_packages() {" {copy=1} copy {print} copy && /^}$/ {exit}'\'' "${SETUP_SCRIPT}")
+            source <(awk '\''/^(factory_selected_pi_package|setup_pi_companion_packages)\(\) \{$/ {copy=1} copy {print} /^}$/ {copy=0}'\'' "${SETUP_SCRIPT}")
             print_message() { :; }
             print_success() { :; }
             print_warning() { :; }

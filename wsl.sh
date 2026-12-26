@@ -1900,8 +1900,10 @@ apply_codex_parity() {
 
 refresh_codex_pstack_plugin() {
     local codex="${HOME}/.local/bin/codex"
-    local pstack="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/git/github.com/scowalt/pstack-claude"
+    local pstack
 
+    pstack=$(factory_selected_pi_package "git:github.com/scowalt/pstack-claude") ||
+        pstack="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/git/github.com/scowalt/pstack-claude"
     if [[ ! -x "${codex}" || ! -f "${pstack}/.agents/plugins/marketplace.json" ]]; then
         print_debug "Codex or Pi's pstack checkout is missing; skipping Codex's pstack plugin."
         return 0
@@ -7018,9 +7020,27 @@ setup_pi_mcp_adapter() {
     fi
 }
 
+factory_selected_pi_package() {
+    local _name="${1#git:github.com/scowalt/}"
+    local _agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+    local _selected=""
+
+    case "${1}" in
+        git:github.com/scowalt/pi-claude-bridge|git:github.com/scowalt/pstack-claude|git:github.com/scowalt/skills) ;;
+        *) return 1 ;;
+    esac
+    [[ -f "${_agent_dir}/selected/${_name}" ]] || return 1
+    _selected=$(< "${_agent_dir}/selected/${_name}")
+    [[ "${_selected%/*/*}" == "${_agent_dir}/versions" && "${_selected##*/}" == "${_name}" && -d "${_selected}" ]] || return 1
+    jq -e --arg selected "${_selected}" 'any(.packages[]?; (if type == "object" then .source else . end) == $selected)' \
+        "${_agent_dir}/settings.json" > /dev/null 2>&1 || return 1
+    printf '%s\n' "${_selected}"
+}
+
 setup_pi_claude_bridge() {
     local _package="git:github.com/scowalt/pi-claude-bridge"
     local _legacy_package="npm:pi-claude-bridge"
+    local _selected=""
     local _output=""
     local _list_output=""
 
@@ -7035,10 +7055,15 @@ setup_pi_claude_bridge() {
         return 1
     fi
 
-    print_message "Installing/updating Pi Claude bridge..."
-    if ! _output=$(pi install "${_package}" 2>&1); then
-        print_warning "Failed to install Pi Claude bridge: ${_output}"
-        return 1
+    if _selected=$(factory_selected_pi_package "${_package}"); then
+        print_debug "Keeping the Pi Claude bridge version factory-sync selected."
+        _package="${_selected}"
+    else
+        print_message "Installing/updating Pi Claude bridge..."
+        if ! _output=$(pi install "${_package}" 2>&1); then
+            print_warning "Failed to install Pi Claude bridge: ${_output}"
+            return 1
+        fi
     fi
 
     if ! _list_output=$(pi list 2>&1); then
@@ -7630,6 +7655,10 @@ setup_pi_companion_packages() {
     fi
 
     for _package in "${_packages[@]}"; do
+        if factory_selected_pi_package "${_package}" > /dev/null; then
+            print_debug "Keeping the ${_package} version factory-sync selected."
+            continue
+        fi
         print_message "Installing/updating Pi package ${_package}..."
         if _output=$(GIT_TERMINAL_PROMPT=0 pi install "${_package}" 2>&1); then
             if _list_output=$(pi list 2>&1) && grep -Fq -- "${_package}" <<< "${_list_output}"; then
@@ -9780,7 +9809,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 WSL Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 304 | Last changed: Delete the replaced OpenCode release after a successful update${NC}"
+    echo -e "${GRAY}Version 305 | Last changed: Keep the Pi packages and Codex pstack that factory-sync selected${NC}"
 
     if ! acquire_setup_lock; then
         return 1
