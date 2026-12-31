@@ -11505,13 +11505,14 @@ fi
 hash=$(sha256sum "${script_file}" | cut -d' ' -f1)
 
 bb_busy() {
-    bb thread list --json --include-hidden --limit "${THREAD_LIMIT}" "$@" \
+    "${bb_cmd}" thread list --json --include-hidden --limit "${THREAD_LIMIT}" "$@" \
         | jq -r --argjson busy "${BUSY_STATUSES}" --argjson limit "${THREAD_LIMIT}" \
             'if length >= $limit then error("truncated") else [.[] | select(.status as $s | $busy | index($s))] | length end'
 }
 
 checked=0
-if command -v bb > /dev/null; then
+bb_cmd="${HOME}/.bb/bin/bb"
+if [[ -f "${bb_cmd}" && -x "${bb_cmd}" ]] || bb_cmd=$(command -v bb); then
     checked=1
     # A host enrolled in another machine's bb server has no local server to ask.
     # Ask each server it is enrolled in about the threads running on this host.
@@ -11533,7 +11534,7 @@ if command -v bb > /dev/null; then
         for machine in "${machines[@]}"; do
             # An unknown --host lists no threads, so confirm the server knows this host first.
             if ! host_id=$(cat -- "${machine}/host-id" 2> /dev/null) || [[ -z "${host_id}" ]] \
-                    || ! BB_DATA_DIR="${machine}" bb machine show "${host_id}" --json > /dev/null 2>&1 \
+                    || ! BB_DATA_DIR="${machine}" "${bb_cmd}" machine show "${host_id}" --json > /dev/null 2>&1 \
                     || ! count=$(BB_DATA_DIR="${machine}" bb_busy --host "${host_id}"); then
                 echo "skip: could not list bb threads from ${machine##*/}"
                 exit 0
@@ -11699,7 +11700,7 @@ run_setup_tasks() {
     local -a PI_UNREACHABLE_PACKAGES=()
 
     echo -e "\n${BOLD}🐧 Ubuntu Development Environment Setup${NC}"
-    echo -e "${GRAY}Version 395 | Last changed: Keep the Pi packages and Codex pstack that factory-sync selected"
+    echo -e "${GRAY}Version 396 | Last changed: Prefer the managed bb launcher for setup-autorun idle checks"
 
     if ! acquire_setup_lock; then
         return 1
