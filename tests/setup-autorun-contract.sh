@@ -57,6 +57,7 @@ out=$("${tmp}/install")
 leftovers=$(find "${home}" -name '*.setup-new')
 [[ -z "${leftovers}" ]] || fail 'temporary files are removed'
 
+cp "${runner}" "${tmp}/first-runner"
 printf '#!/bin/sh\necho stale\n' > "${runner}"
 chmod 775 "${runner}"
 exec 3< "${runner}"
@@ -65,7 +66,7 @@ held=$(cat <&3)
 exec 3<&-
 [[ "${held}" == *stale* ]] || fail 'running copy keeps its bytes'
 mode=$(stat -c %a "${runner}")
-grep -q 'bb thread list' "${runner}" && [[ "${mode}" == 755 ]] || fail 'stale runner is replaced'
+cmp -s "${tmp}/first-runner" "${runner}" && [[ "${mode}" == 755 ]] || fail 'stale runner is replaced'
 calls=$(<"${tmp}/systemctl.log")
 [[ "${calls}" == '--user daemon-reload' ]] || fail 'update reloads without enabling'
 
@@ -459,6 +460,30 @@ check_runner() {
     exec 9>&-
     [[ "${out}" == 'skip: another setup-autorun holds the lock' ]] || fail 'lock prevents overlap'
 }
+(
+    export HOME="${home}" AUTORUN_RUNNER="${runner}" AUTORUN_PATH="${tmp}/shims:${tmp}/bin:${PATH}"
+    machine="${tmp}/bb-machines/server"
+    mkdir -p "${HOME}/.bb/bin" "${tmp}/shims" "${machine}"
+    cp "${tmp}/bin/bb" "${HOME}/.bb/bin/bb"
+    printf '#!/bin/sh\nexit 1\n' > "${tmp}/shims/bb"
+    chmod +x "${tmp}/shims/bb"
+    out=$(BB_THREADS='[{"status":"active"}]' "${tmp}/autorun")
+    [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail "managed bb should beat a broken PATH shim: ${out}"
+    printf 'host_me\n' > "${machine}/host-id"
+    cp "${machine}/host-id" "${machine}/known-hosts"
+    printf '[{"status":"active","environmentHostId":"host_me"}]\n' > "${machine}/threads.json"
+    out=$(BB_MACHINES="${tmp}/bb-machines" "${tmp}/autorun")
+    [[ "${out}" == 'skip: 1 bb thread(s) running' ]] || fail "enrolled checks should use managed bb: ${out}"
+    out=$(AUTORUN_PATH="${nobb}" BB_STATUS=1 "${tmp}/autorun")
+    [[ "${out}" == 'skip: could not list bb threads' ]] || fail "managed bb failure without bb on PATH skips: ${out}"
+    [[ ! -e "${tmp}/ran" && ! -s "${state}/seen-hashes" ]] || fail 'managed bb skips record nothing'
+    cat > "${tmp}/setup-path.sh" <<'MOCK'
+#!/bin/sh
+printf '%s\n' "${PATH}" > "${SETUP_AUTORUN_TEST_ROOT}/setup-path"
+MOCK
+    CURL_BODY="${tmp}/setup-path.sh" "${tmp}/autorun" > /dev/null
+    [[ "$(<"${tmp}/setup-path")" == "${AUTORUN_PATH}" ]] || fail 'setup inherits the original PATH'
+)
 check_runner ubuntu "${runner}"
 check_runner mac "${mac_runner}"
 
